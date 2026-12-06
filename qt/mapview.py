@@ -27,6 +27,7 @@ class MapView(W.QWidget):
         super().__init__()
         self.template,self.attribution=OSM,'© OpenStreetMap contributors'
         self.refresh_window=refresh_window
+        self.guide_overlay=None
         self.z=11
         self.center=(31.2304,121.4737)
         self.marker=None
@@ -197,6 +198,8 @@ class MapView(W.QWidget):
                 tiles_painter.drawRect(box)
                 self.paint_cached_zoom(tiles_painter,x,y,box)
         tiles_painter.end()
+        if self.guide_overlay is not None and event.region().intersects(self.guide_overlay.geometry()):
+            self.guide_overlay.sample_backdrop(surface)
         p.drawImage(self.rect(),surface,surface.rect())
         self.pin_hits.clear()
         if self.show_favorites:

@@ -17,10 +17,9 @@ private struct MobileView: View {
     @Environment(\.scenePhase) private var phase
     @State private var latitude = ""
     @State private var longitude = ""
-    @State private var restoreTarget: RemoteTarget?
     @State private var confirmDisconnect = false
     @State private var pairing = false
-    @State private var expanded = false
+    @State private var showingSettings = false
     @State private var camera: MapCameraPosition = .region(.init(center: .init(latitude: 31.2304, longitude: 121.4737),
                                                                span: .init(latitudeDelta: 0.2, longitudeDelta: 0.2)))
 
@@ -51,50 +50,34 @@ private struct MobileView: View {
             GeometryReader { geometry in
                 if geometry.size.width >= 680 && (verticalSize == .compact || horizontalSize == .regular) {
                     HStack(spacing: 0) {
-                        map
+                        mapWithGuide
                         Divider()
                         controls.frame(width: min(390, geometry.size.width * 0.46))
                     }
                 } else {
-                    VStack(spacing: 0) {
-                        map
-                        VStack(spacing: 0) {
-                            Button { expanded.toggle() } label: {
-                                HStack {
-                                    Label("目的地与操作", systemImage: "mappin.and.ellipse")
-                                        .font(.subheadline.weight(.semibold))
-                                    Spacer()
-                                    Image(systemName: expanded ? "chevron.down" : "chevron.up")
+                    mapWithGuide.overlay(alignment: .bottomTrailing) {
+                        Button { showingSettings = true } label: {
+                            Label("设置", systemImage: "sidebar.right")
+                        }.buttonStyle(.borderedProminent).padding(12)
+                    }
+                    .overlay {
+                        if showingSettings {
+                            ZStack(alignment: .trailing) {
+                                Color.black.opacity(0.25).onTapGesture { showingSettings = false }
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Button("收起设置") { showingSettings = false }.padding(12)
+                                    controls
                                 }
-                                .padding(.horizontal, 18).frame(minHeight: 44).contentShape(Rectangle())
+                                .frame(width: min(390, geometry.size.width * 0.9))
+                                .frame(maxHeight: .infinity)
+                                .background(MapPalette.workspace)
+                                .accessibilityAddTraits(.isModal)
                             }
-                            .buttonStyle(.plain).accessibilityValue(expanded ? "已展开" : "已收起")
-                            controls
                         }
-                        .frame(height: geometry.size.height * (expanded ? 0.78 : 0.53))
-                        .background(MapPalette.workspace)
                     }
                 }
             }
             .navigationTitle("Everywhere").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showsDiagnostics = true } label: {
-                        Label("诊断", systemImage: "waveform.path.ecg").labelStyle(.titleAndIcon)
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { pairing = true } label: {
-                        if model.transport == .bluetooth && bluetooth.isConnected {
-                            Label(bluetooth.viewingIAP2 ? (bluetooth.report?.authenticated == true ? "iAP2 已连接" : "Mac 会话") : "蓝牙已连接", systemImage: "link.circle.fill").labelStyle(.titleAndIcon)
-                        } else {
-                            Label(model.connected ? model.transport.rawValue : "连接设置",
-                              systemImage: model.connected ? "link.circle.fill" : "desktopcomputer")
-                            .labelStyle(.titleAndIcon)
-                        }
-                    }.accessibilityValue(model.transport == .bluetooth ? bluetooth.connectionLabel : model.linkStatus)
-                }
-            }
         }
         .tint(.indigo)
         .sheet(isPresented: $showsDiagnostics) {
@@ -110,13 +93,6 @@ private struct MobileView: View {
             guard let point else { return }
             camera = .region(.init(center: datum.display(point),
                                    span: .init(latitudeDelta: 0.025, longitudeDelta: 0.025)))
-        }
-        .alert(item: $restoreTarget) { target in
-            let title = target.recoveryScope?.button ?? "恢复定位"
-            let guide = target.recoveryScope?.instructions ?? "保持连接，等待 Mac 返回清除结果。"
-            return Alert(title: Text(title + "？"), message: Text("本机 · " + guide),
-                         primaryButton: .default(Text(title)) { Task { await model.submit(nil, confirmedTarget: target) } },
-                         secondaryButton: .cancel(Text("取消")))
         }
         .onAppear { model.browse() }
         .onChange(of: phase) { _, phase in
@@ -163,9 +139,7 @@ private struct MobileView: View {
                 }
             }
             .coordinateSpace(name: "EverywhereMap")
-            .overlay(alignment: .topLeading) {
-                PlaceMapTools(satellite: $satellite, pins: $pins) { browserTab = $0 }.padding(12)
-            }
+
         }
     }
 
@@ -176,9 +150,40 @@ private struct MobileView: View {
             .foregroundStyle(bluetooth.isConnected ? Color.green : Color.secondary)
     }
 
+    /// 蓝牙状态通道由主机执行设点，普通 BLE 接收端只管理应用内标记。
+    private var workflowGuide: some View {
+        let receiving = model.transport == .bluetooth
+        let scope: LocationRecoveryScope = receiving ? (bluetooth.viewingIAP2 ? .device : .bluetoothApp) : (model.target?.recoveryScope ?? .device)
+        return LocationWorkflowGuide(recoveryAction: scope.button, deviceLocation: scope == .device,
+            controllerHint: receiving ? "请在发送端选择设备、选点并发送。" : nil)
+    }
+
+    /// 横竖屏共用地图左上角的指引卡，收起后原位保留标题。
+    private var mapWithGuide: some View {
+        map.overlay(alignment: .topLeading) {
+            workflowGuide.frame(maxWidth: 240).padding(12)
+        }
+    }
+
     private var controls: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Button { showsDiagnostics = true } label: {
+                        Label("诊断", systemImage: "waveform.path.ecg")
+                    }
+                    Spacer()
+                    Button { pairing = true } label: {
+                        if model.transport == .bluetooth && bluetooth.isConnected {
+                            Label(bluetooth.viewingIAP2 ? (bluetooth.report?.authenticated == true ? "iAP2 已连接" : "Mac 会话") : "蓝牙已连接", systemImage: "link.circle.fill").labelStyle(.titleAndIcon)
+                        } else {
+                            Label(model.connected ? model.transport.rawValue : "连接设置",
+                              systemImage: model.connected ? "link.circle.fill" : "desktopcomputer")
+                            .labelStyle(.titleAndIcon)
+                        }
+                    }.accessibilityValue(model.transport == .bluetooth ? bluetooth.connectionLabel : model.linkStatus)
+                }.buttonStyle(.bordered)
+                PlaceMapTools(satellite: $satellite, pins: $pins) { browserTab = $0 }
                 if model.transport == .bluetooth {
                     bluetoothConnectionLabel
                     Text(bluetooth.status).font(.caption)
@@ -268,7 +273,8 @@ private struct MobileView: View {
     /// 操作栏固定在当前面板底部，回执与目标可用性仍由同一个模型驱动。
     private var actionButtons: some View {
         HStack(spacing: 10) {
-            LocationSendButton(recoveryAction: model.target?.recoveryScope?.button ?? "恢复定位") {
+            LocationSendButton(recoveryAction: model.target?.recoveryScope?.button ?? "恢复原始定位",
+                               deviceLocation: (model.target?.recoveryScope ?? .device) == .device) {
                 guard let point = draft, let target = model.target else { return nil }
                 let name = placeName
                 let transport = model.transport
@@ -280,7 +286,10 @@ private struct MobileView: View {
                 }
             } label: { Label("应用到本机", systemImage: "location.fill") }
             .buttonStyle(MapActionStyle()).disabled(draft == nil || model.target?.needsClear == true)
-            Button(model.target?.recoveryScope?.button ?? "恢复定位") { restoreTarget = model.target }.buttonStyle(MapActionStyle(prominent: false))
+            Button(model.target?.recoveryScope?.button ?? "恢复原始定位") {
+                guard let target = model.target else { return }
+                Task { await model.submit(nil, confirmedTarget: target) }
+            }.buttonStyle(MapActionStyle(prominent: false))
         }.disabled(model.busy || model.target?.available != true)
     }
 

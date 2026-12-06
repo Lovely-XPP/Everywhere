@@ -49,9 +49,19 @@ def coordinate(value: float, latitude: bool) -> tuple[str, str]:
     return f"{degrees:0{2 if latitude else 3}d}{minutes:02d}.{fraction:06d}", hemisphere
 
 
-def jittered_point(latitude: float, longitude: float) -> tuple[float, float]:
-    """在目标周围半径约 5 米的圆内均匀抽取一次，输入和返回值均为十进制度。"""
-    distance = 5 * math.sqrt(random.random())
+def radius_meters(value: float) -> float:
+    """校验米制半径，最大取整到地球半周长；零表示原坐标。"""
+    if type(value) not in (int, float) or not 0 <= value <= 20_015_114:
+        raise ValueError("抖动半径须为 0 至 20015114 米的有限数值")
+    return float(value)
+
+
+def jittered_point(latitude: float, longitude: float, radius: float = 2.0) -> tuple[float, float]:
+    """围绕原始经纬度（度）按指定半径（米）抽取新坐标，每次独立采样。"""
+    radius = radius_meters(radius)
+    if radius == 0:
+        return latitude, longitude
+    distance = radius * math.sqrt(random.random())
     bearing = math.tau * random.random()
     arc = distance / 6_371_008.8
     phi = math.radians(latitude)

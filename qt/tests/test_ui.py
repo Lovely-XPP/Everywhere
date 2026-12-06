@@ -17,6 +17,25 @@ except ImportError as exc:
 from app import Desk
 
 class DesktopWorkflow(unittest.TestCase):
+    def test_jitter_starts_enabled_even_with_legacy_preferences(self):
+        from console_ui import JitterSettings
+        from tempfile import TemporaryDirectory
+        app = W.QApplication.instance() or W.QApplication([])
+        with TemporaryDirectory() as folder:
+            settings = C.QSettings(str(Path(folder)/'preferences.ini'), C.QSettings.IniFormat)
+            settings.setValue('iap2/jitter', False)
+            settings.setValue('iap2/jitterRadiusMeters', 0)
+            first = JitterSettings(settings)
+            self.assertTrue(first.toggle.isChecked())
+            self.assertEqual(first.radius.value(), 2)
+            first.radius.setValue(7.5)
+            first.toggle.setChecked(False)
+            self.assertFalse(first.radius.isEnabled())
+            next_launch = JitterSettings(settings)
+            self.assertTrue(next_launch.toggle.isChecked())
+            self.assertTrue(next_launch.radius.isEnabled())
+            self.assertEqual(next_launch.radius.value(), 7.5)
+
     def test_select_apply_change_restore(self):
         app=W.QApplication.instance() or W.QApplication([])
         app.setOrganizationName('Everywhere-test')
@@ -69,10 +88,7 @@ class DesktopWorkflow(unittest.TestCase):
             desk.apply.click()
             wait(lambda:not desk.busy)
             self.assertEqual(output.set.await_args.args,(23.25,114.5))
-            desk.confirm_restore=lambda:False
-            desk.clear.click()
-            output.clear.assert_not_awaited()
-            desk.confirm_restore=lambda:True
+            self.assertEqual(desk.clear.text(),"恢复原始定位")
             desk.clear.click()
             wait(lambda:not desk.busy)
             output.clear.assert_awaited_once()
@@ -127,7 +143,7 @@ class DesktopWorkflow(unittest.TestCase):
             from geo import project
             origin=desk.map.origin()
             for value in (False,True):
-                desk.start_datum.setCurrentIndex(desk.start_datum.findData(value))
+                desk.place_datum.setCurrentIndex(desk.place_datum.findData(value))
                 self.assertEqual(desk.place_datum.currentData(),value)
                 self.assertEqual(desk.settings.value('map/gcj',type=bool),value)
                 self.assertEqual(desk.coords(),(31.2304,121.4737))

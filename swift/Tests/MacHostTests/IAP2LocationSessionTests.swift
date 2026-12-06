@@ -114,11 +114,11 @@ final class IAP2LocationSessionTests: XCTestCase {
         for _ in 0..<100 where !session.needsResume || session.reconnecting { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertTrue(session.needsResume)
         XCTAssertNil(session.acknowledgedPoint)
-        session.preparePointSend(point, jitter: true)?()
+        session.preparePointSend(point, jitter: true, radiusMeters: 7.5)?()
         for _ in 0..<100 where session.needsResume { try await Task.sleep(for: .milliseconds(25)) }
         let data = try Data(contentsOf: folder.appendingPathComponent("resume.json"))
         let request = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Double])
-        XCTAssertEqual(request, ["latitude": 12.5, "longitude": 30, "generation": 1, "jitter": 1])
+        XCTAssertEqual(request, ["latitude": 12.5, "longitude": 30, "generation": 1, "jitter": 1, "jitter_radius": 7.5])
         XCTAssertFalse(session.needsResume)
         session.stop()
         for _ in 0..<100 where session.running { try await Task.sleep(for: .milliseconds(25)) }

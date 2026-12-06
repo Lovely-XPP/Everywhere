@@ -7,7 +7,7 @@ import threading
 from PySide6 import QtCore as C, QtWidgets as W
 
 from appearance import Destination, Dropdown, ElidingLabel, Symbol, icon, label, style
-from console_ui import group, segment
+from console_ui import JitterSettings, install_map_guide, group, segment
 from core import point
 from dialogs import text_prompt
 from mapview import MapView
@@ -37,10 +37,10 @@ class Session(C.QThread):
         self.stopping = False
         self.detail = ""
 
-    def submit(self, coords):
+    def submit(self, coords, jitter, radius):
         with self.lock:
             if not self.stopping:
-                self.pending = target_command(*coords)
+                self.pending = target_command(*coords, jitter, radius)
 
     def take_update(self):
         with self.lock:
@@ -101,8 +101,10 @@ class Console(W.QWidget):
         header.addLayout(headings, 1)
         self.connection_state = label('未连接', 'caption')
         header.addWidget(self.connection_state)
+        self.settings_button = self.button("设置", self.open_settings)
+        header.addWidget(self.settings_button)
         layout.addLayout(header)
-        self.workspace = W.QBoxLayout(W.QBoxLayout.TopToBottom)
+        self.workspace = W.QHBoxLayout()
         self.workspace.setSpacing(8)
         layout.addLayout(self.workspace, 1)
         map_panel = W.QFrame()
@@ -114,26 +116,30 @@ class Console(W.QWidget):
         self.map.setMinimumSize(160, 90)
         self.map.picked.connect(self.pick)
         self.map.favorite_picked.connect(lambda name, lat, lon: self.draft((lat, lon), name=name))
+        self.guide = install_map_guide(self.map)
+        map_box.addWidget(self.map, 1)
+        self.workspace.addWidget(map_panel, 1)
+        self.inspector = W.QFrame(self)
+        self.inspector.setObjectName("inspector")
+        self.inspector.setAutoFillBackground(True)
+        inspector_box = W.QVBoxLayout(self.inspector)
+        inspector_box.setContentsMargins(0, 0, 0, 0)
+        inspector_box.setSpacing(6)
+        self.close_settings = self.button("收起设置", self.inspector.hide)
+        inspector_box.addWidget(self.close_settings)
+        self.tabs = segment(inspector_box, [('地点', 'map', 'place'), ('设备', 'device', 'devices')])
+        self.pages = W.QStackedWidget()
+        inspector_box.addWidget(self.pages, 1)
+        place_page = W.QWidget()
+        place_box = W.QVBoxLayout(place_page)
+        place_box.setContentsMargins(0, 0, 0, 0)
+        place_box.setSpacing(8)
         map_tools = W.QHBoxLayout()
         map_tools.addWidget(self.button("搜索地点", lambda: self.places('search'), symbol='search'), 1)
         map_tools.addWidget(self.button("刷新", self.map.refresh_tiles, symbol='refresh'))
         for text, step in (("−", -1), ("+", 1)):
             map_tools.addWidget(self.button(text, lambda checked=False, s=step: self.map.zoom(s)))
-        map_box.addLayout(map_tools)
-        map_box.addWidget(self.map, 1)
-        self.workspace.addWidget(map_panel, 1)
-        self.inspector = W.QWidget()
-        inspector_box = W.QVBoxLayout(self.inspector)
-        inspector_box.setContentsMargins(0, 0, 0, 0)
-        inspector_box.setSpacing(6)
-        self.tabs = segment(inspector_box, [('地点', 'map', 'place'), ('设备', 'device', 'devices')])
-        self.pages = W.QStackedWidget()
-        inspector_box.addWidget(self.pages, 1)
-        self.workspace.addWidget(self.inspector)
-        place_page = W.QWidget()
-        place_box = W.QVBoxLayout(place_page)
-        place_box.setContentsMargins(0, 0, 0, 0)
-        place_box.setSpacing(8)
+        place_box.addLayout(map_tools)
         destination = Destination()
         destination.setObjectName('destination')
         destination_box = W.QVBoxLayout(destination)
@@ -189,6 +195,7 @@ class Console(W.QWidget):
         self.connect_button = self.button("连接所选 iPhone", self.connect_device, 'primary')
         device_controls.addWidget(self.connect_button)
         self.pages.addWidget(self.scroll_page(device_page))
+        self.wide = None
         self.tabs.currentChanged.connect(self.pages.setCurrentIndex)
         self.refresh_places()
         footer = W.QFrame()
@@ -198,13 +205,15 @@ class Console(W.QWidget):
         footer_box.setSpacing(6)
         self.status = label("先在 Android 系统蓝牙设置中配对 iPhone，然后刷新设备。", 'muted', True)
         footer_box.addWidget(self.status)
+        self.jitter = JitterSettings(self.settings)
+        footer_box.addWidget(self.jitter)
         row = W.QHBoxLayout()
         self.send = self.button("发送地图选点", self.send_point, "primary")
-        self.end = self.button("结束 / 恢复定位", self.end_session)
+        self.end = self.button("恢复原始定位", self.end_session)
         row.addWidget(self.send, 3)
         row.addWidget(self.end, 2)
         footer_box.addLayout(row)
-        layout.addWidget(footer)
+        inspector_box.addWidget(footer)
         style(self)
         self.devices.currentIndexChanged.connect(self.controls)
         self.controls()
@@ -220,19 +229,30 @@ class Console(W.QWidget):
         area.setWidget(page)
         return area
 
+    def open_settings(self):
+        """窄屏从右侧打开同一组地点、设备及发送控件。"""
+        self.inspector.show()
+        self.inspector.raise_()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, 'inspector'):
-            wide = self.width() >= 660 and self.width() > self.height()
-            self.workspace.setDirection(W.QBoxLayout.LeftToRight if wide else W.QBoxLayout.TopToBottom)
+        if not hasattr(self, 'wide'):
+            return
+        wide = self.width() >= 660 and self.width() > self.height()
+        if self.wide != wide:
+            self.wide = wide
+            self.settings_button.setVisible(not wide)
+            self.close_settings.setVisible(not wide)
             if wide:
-                self.inspector.setMinimumHeight(0)
-                self.inspector.setMaximumHeight(16777215)
-                self.inspector.setFixedWidth(min(360, self.width() // 2))
+                self.workspace.addWidget(self.inspector)
+                self.inspector.show()
             else:
-                self.inspector.setMinimumWidth(0)
-                self.inspector.setMaximumWidth(16777215)
-                self.inspector.setFixedHeight(max(115, min(340, self.height() * 43 // 100)))
+                self.workspace.removeWidget(self.inspector)
+                self.inspector.hide()
+        width = min(360, self.width() // 2 if wide else self.width() * 9 // 10)
+        self.inspector.setFixedWidth(width)
+        if not wide:
+            self.inspector.setGeometry(self.width()-width, 0, width, self.height())
 
     @staticmethod
     def button(text, action, name="secondary", symbol=None):
@@ -408,8 +428,8 @@ class Console(W.QWidget):
     def confirm(self, title):
         box = W.QMessageBox(self)
         box.setWindowTitle(title)
-        box.setText("发送或恢复后，请在 iPhone 设置 → 隐私与安全性 → 定位服务中关闭再打开定位服务。"
-                    "如果仍未生效，请重启手机并核对定位。")
+        box.setText("请确认已在目标 iPhone 的「设置 → 隐私与安全性 → 定位服务」关闭定位。"
+                    "发送后，请重新打开手机定位服务查看位置。需要恢复时，点击「恢复原始定位」。")
         ok = box.addButton("我已知晓", W.QMessageBox.ButtonRole.AcceptRole)
         box.addButton("取消", W.QMessageBox.ButtonRole.RejectRole)
         box.exec()
@@ -417,12 +437,13 @@ class Console(W.QWidget):
 
     def send_point(self):
         session, coords = self.session, self.coords
+        jitter, radius = self.jitter.toggle.isChecked(), self.jitter.radius.value()
         if self.confirm("发送地图选点") and self.session is session and session and self.send.isEnabled():
-            session.submit(coords)
+            session.submit(coords, jitter, radius)
 
     def end_session(self):
         session = self.session
-        if self.confirm("结束配件会话") and self.session is session and session:
+        if session and not session.stopping:
             session.stop()
             self.controls()
 

@@ -31,6 +31,113 @@ def group(parent,title):
     return frame,box,heading
 
 
+class LocationGuide(W.QFrame):
+    """覆盖在地图左上角；缩小再平滑放大卡片下方的瓦片，使文字及图标保持清晰。"""
+    def __init__(self, map_view):
+        super().__init__(map_view)
+        self.setObjectName('mapGuide')
+        self.setAttribute(C.Qt.WA_NoMousePropagation)
+        self.setSizePolicy(W.QSizePolicy.Preferred,W.QSizePolicy.Maximum)
+        self.setMaximumWidth(240)
+        self.backdrop=G.QImage()
+        box=column(self,12,6)
+        self.heading=W.QToolButton()
+        self.heading.setObjectName('guideHeading')
+        self.heading.setText('定位操作指引')
+        self.heading.setToolButtonStyle(C.Qt.ToolButtonTextBesideIcon)
+        self.heading.setCheckable(True)
+        self.heading.setChecked(True)
+        self.heading.setArrowType(C.Qt.UpArrow)
+        self.heading.setSizePolicy(W.QSizePolicy.Expanding,W.QSizePolicy.Preferred)
+        box.addWidget(self.heading)
+        content=W.QWidget()
+        rows=column(content,0,6)
+        box.addWidget(content)
+        self.heading.toggled.connect(content.setVisible)
+        self.heading.toggled.connect(lambda on:self.heading.setArrowType(C.Qt.UpArrow if on else C.Qt.DownArrow))
+        self.steps=[]
+        for symbol in ('phone','location','map','arrow','refresh'):
+            row=W.QHBoxLayout()
+            row.addWidget(Symbol(symbol,17))
+            caption=label('','',True)
+            row.addWidget(caption,1)
+            if len(self.steps)==4:
+                divider=W.QFrame()
+                divider.setFrameShape(W.QFrame.HLine)
+                rows.addWidget(divider)
+            rows.addLayout(row)
+            self.steps.append(caption)
+        self.configure()
+
+    def sizeHint(self):
+        size=super().sizeHint()
+        size.setWidth(self.maximumWidth())
+        return size
+
+    def sample_backdrop(self, surface):
+        """从已绘制的地图底图截取卡片区域，不抓取窗口，也不触发新的重绘。"""
+        area=self.geometry().intersected(surface.rect())
+        if area.isEmpty():
+            self.backdrop=G.QImage()
+            return
+        self.backdrop=surface.copy(area).scaled(max(1,area.width()//12),max(1,area.height()//12),
+                                                C.Qt.IgnoreAspectRatio,C.Qt.SmoothTransformation)
+
+    def paintEvent(self,event):
+        painter=G.QPainter(self)
+        painter.setRenderHint(G.QPainter.Antialiasing)
+        painter.setRenderHint(G.QPainter.SmoothPixmapTransform)
+        rect=C.QRectF(self.rect()).adjusted(0.5,0.5,-0.5,-0.5)
+        shape=G.QPainterPath()
+        shape.addRoundedRect(rect,14,14)
+        painter.setClipPath(shape)
+        if not self.backdrop.isNull():
+            painter.drawImage(rect,self.backdrop,C.QRectF(self.backdrop.rect()))
+        dark=self.palette().color(G.QPalette.Window).lightness()<128
+        painter.fillPath(shape,G.QColor(32,35,48,205) if dark else G.QColor(250,250,255,202))
+        painter.setClipping(False)
+        painter.setPen(G.QColor(255,255,255,50) if dark else G.QColor(30,34,55,42))
+        painter.drawPath(shape)
+
+    def configure(self, app_marker=False):
+        rows=('第 1 步  选择 / 连接设备',
+              '第 2 步  无需关闭手机定位' if app_marker else '第 2 步  关闭手机定位',
+              '第 3 步  选择需要定位的地点',
+              '第 4 步  发送位置' if app_marker else '第 4 步  发送位置后，重新打开手机定位',
+              '清除标记  ·  点击「清除蓝牙位置」' if app_marker else '恢复定位  ·  点击「恢复原始定位」')
+        for widget, text in zip(self.steps,rows):
+            if widget.text()!=text: widget.setText(text)
+
+
+class JitterSettings(W.QWidget):
+    """桌面和 Android 的 iAP2 发送设置。半径单位为米，修改后下次发送采用。"""
+    def __init__(self, settings):
+        super().__init__()
+        box=column(self,0,10)
+        self.toggle=Switch('精度随机抖动')
+        self.toggle.setMinimumHeight(24)
+        self.toggle.setMinimumWidth(self.toggle.fontMetrics().horizontalAdvance(self.toggle.text())+44)
+        self.toggle.setChecked(True)  # 本次运行默认开启，不读取旧版本保存的关闭状态。
+        self.radius=W.QDoubleSpinBox()
+        self.radius.setDecimals(2)
+        self.radius.setRange(0,20_015_114)
+        self.radius.setSingleStep(0.5)
+        self.radius.setSuffix(' m')
+        self.radius.setAccessibleName('随机抖动半径（米）')
+        radius=settings.value('iap2/jitterRadiusMeters',2.0,type=float)
+        self.radius.setValue(radius if 0 < radius <= self.radius.maximum() else 2.0)
+        self.radius.setEnabled(self.toggle.isChecked())
+        self.toggle.toggled.connect(self.radius.setEnabled)
+        self.radius.valueChanged.connect(lambda v:settings.setValue('iap2/jitterRadiusMeters',v) if v > 0 else None)
+        box.addWidget(self.toggle)
+        row=W.QHBoxLayout()
+        box.addLayout(row)
+        row.addWidget(label('抖动半径'))
+        row.addStretch()
+        row.addWidget(self.radius)
+        self.setToolTip('下次发送位置时生效；关闭后发送原选点。')
+
+
 def chooser(d):
     page=W.QWidget()
     page.setObjectName('chooser')
@@ -48,9 +155,6 @@ def chooser(d):
         card.clicked.connect(lambda checked=False,m=mode:d.enter(m))
         row.addWidget(card,1)
     box.addLayout(row)
-    d.start_datum=datum_picker('选点底图坐标系')
-    d.start_datum.setFixedWidth(200)
-    box.addWidget(d.start_datum)
     outer.addStretch()
     center=W.QHBoxLayout()
     center.addStretch(); center.addWidget(content,100); center.addStretch()
@@ -70,25 +174,21 @@ def segment(parent,items):
     return bar
 
 
+def install_map_guide(map_view):
+    """桌面与 Android 使用同一张指引卡，距地图上、左边缘各 12 个逻辑像素。"""
+    guide=LocationGuide(map_view)
+    map_view.guide_overlay=guide
+    overlay=column(map_view,12,0)
+    overlay.addWidget(guide,0,C.Qt.AlignLeft | C.Qt.AlignTop)
+    overlay.addStretch()
+    return guide
+
+
 def map_area(d):
     d.map=MapView()
     d.map.picked.connect(lambda a,b:d.draft((a,b),False))
     d.map.favorite_picked.connect(lambda name,a,b:d.draft((a,b),name=name))
-    # Place controls directly on the map, leaving all other pixels available for picking and panning.
-    tools=W.QFrame(d.map)
-    tools.setObjectName('mapTools')
-    tools.setGeometry(16,16,310,46)
-    row=W.QHBoxLayout(tools)
-    row.setContentsMargins(9,4,6,4); row.setSpacing(2)
-    search=button('搜索地点或地址',lambda:d.places('search'),'search')
-    search.setObjectName('searchPill')
-    row.addWidget(search,1)
-    divider=W.QFrame(); divider.setFixedSize(1,22); divider.setObjectName('separator')
-    row.addWidget(divider)
-    layers=button('',lambda:d.layers(layers),'layers')
-    layers.setObjectName('mapIcon')
-    layers.setAccessibleName('地图图层'); layers.setToolTip('地图图层')
-    row.addWidget(layers)
+    d.guide=install_map_guide(d.map)
     for name,step in [('放大',1),('缩小',-1)]:
         action=d.map.addAction(name)
         action.setShortcut('+' if step>0 else '-')
@@ -101,6 +201,20 @@ def map_area(d):
 
 
 def place_page(d,page):
+    tools=W.QFrame()
+    tools.setObjectName('mapTools')
+    page.addWidget(tools)
+    row=W.QHBoxLayout(tools)
+    row.setContentsMargins(9,4,6,4); row.setSpacing(2)
+    search=button('搜索地点或地址',lambda:d.places('search'),'search')
+    search.setObjectName('searchPill')
+    row.addWidget(search,1)
+    divider=W.QFrame(); divider.setFixedSize(1,22); divider.setObjectName('separator')
+    row.addWidget(divider)
+    layers=button('',lambda:d.layers(layers),'layers')
+    layers.setObjectName('mapIcon')
+    layers.setAccessibleName('地图图层'); layers.setToolTip('地图图层')
+    row.addWidget(layers)
     dest=Destination()
     dest.setObjectName('destination')
     card=column(dest,18,8)
@@ -263,7 +377,7 @@ def device_page(d,page):
 def workspace(d):
     body=W.QSplitter(C.Qt.Horizontal)
     body.setHandleWidth(1)
-    body.addWidget(map_area(d))
+    map_widget=map_area(d)
     panel=W.QWidget()
     panel.setObjectName('inspector')
     panel.setMinimumWidth(350); panel.setMaximumWidth(470)
@@ -314,19 +428,16 @@ def workspace(d):
     command.addWidget(d.target_row)
     d.status=label('请选择设备','',True)
     command.addWidget(d.status)
-    d.jitter=Switch('发送位置随机抖动（半径 5 米）')
-    d.jitter.setMinimumHeight(23)
-    d.jitter.setChecked(d.settings.value('iap2/jitter',True,type=bool))
-    d.jitter.toggled.connect(lambda on:d.settings.setValue('iap2/jitter',on))
+    d.jitter=JitterSettings(d.settings)
     command.addWidget(d.jitter)
     actions=W.QHBoxLayout()
     d.apply=button('发送地图选点',lambda:d.send('set'))
     d.apply.setObjectName('primary'); d.apply.setIcon(icon('location','white'))
-    d.clear=button('恢复真实定位',lambda:d.send('clear'))
+    d.clear=button('恢复原始定位',lambda:d.send('clear'))
     d.clear.setObjectName('secondary')
     for w in (d.apply,d.clear): actions.addWidget(w,1)
     command.addLayout(actions)
     outer=W.QHBoxLayout(); outer.setContentsMargins(12,0,12,12); outer.addWidget(footer); side.addLayout(outer)
-    body.addWidget(panel); body.setChildrenCollapsible(False)
+    body.addWidget(map_widget); body.addWidget(panel); body.setChildrenCollapsible(False)
     body.setStretchFactor(0,1); body.setStretchFactor(1,0); body.setSizes([730,390])
     return body

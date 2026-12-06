@@ -113,13 +113,13 @@ final class IAP2LocationSession: ObservableObject {
     }
 
     /// 捕获确认时的目标、进程和重连代次，失效连接上的确认不再执行。
-    func preparePointSend(_ point: GeoPoint, jitter: Bool) -> (() -> Void)? {
-        guard readyToSend, let connection = process else { return nil }
+    func preparePointSend(_ point: GeoPoint, jitter: Bool, radiusMeters: Double = 2) -> (() -> Void)? {
+        guard (0...20_015_114).contains(radiusMeters), readyToSend, let connection = process else { return nil }
         let target = address
         let revision = generation
         return {
             guard self.address == target, self.process === connection, self.generation == revision else { return }
-            self.updatePoint(point, jitter: jitter)
+            self.updatePoint(point, jitter: jitter, radiusMeters: radiusMeters)
         }
     }
 
@@ -280,10 +280,10 @@ final class IAP2LocationSession: ObservableObject {
     }
 
     /// 向当前发送会话提交新坐标。每次只允许一个待处理命令，主机管道内只有一行短消息。
-    func updatePoint(_ point: GeoPoint, jitter: Bool) {
+    private func updatePoint(_ point: GeoPoint, jitter: Bool, radiusMeters: Double) {
         guard readyToSend, let commandInput else { return }
         do {
-            var line = try JSONSerialization.data(withJSONObject: ["latitude": point.latitude, "longitude": point.longitude, "generation": generation, "jitter": jitter])
+            var line = try JSONSerialization.data(withJSONObject: ["latitude": point.latitude, "longitude": point.longitude, "generation": generation, "jitter": jitter, "jitter_radius": radiusMeters])
             line.append(10)
             try commandInput.write(contentsOf: line)
             requestedPoint = point

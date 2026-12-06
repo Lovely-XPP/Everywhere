@@ -423,6 +423,9 @@ def style(window):
     QLabel#modeDetail,QLabel#muted {{color:{muted};}}
     QLabel#caption {{font-size:11px;color:{muted};}}
     QLabel#heading {{font-size:19px;font-weight:600;}}
+    QToolButton#guideHeading {{background:transparent;color:{ink};font-size:14px;font-weight:600;
+                               border:1px solid transparent;border-radius:5px;padding:2px;}}
+    QToolButton#guideHeading:focus {{border-color:#8174cd;}}
     QLabel#panelTitle {{font-size:14px;font-weight:600;}}
     QWidget#destination QLabel {{color:white;}}
     QPushButton,QLineEdit,QPlainTextEdit,QListWidget {{background:{inset};border:1px solid {border};border-radius:9px;padding:6px 9px;}}

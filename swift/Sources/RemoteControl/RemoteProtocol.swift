@@ -40,7 +40,7 @@ public enum LocationRecoveryScope: String, Codable, Sendable {
 
     public var button: String {
         switch self {
-        case .device: return "恢复真实定位"
+        case .device: return "恢复原始定位"
         case .simulator: return "清除模拟器定位"
         case .bluetoothApp: return "清除蓝牙位置"
         }

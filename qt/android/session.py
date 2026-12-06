@@ -110,11 +110,12 @@ async def run_session(device, address, emit, read_update):
         emit(event="rfcomm_connected")
         await BluetoothStream.detect(stream)
         args = SimpleNamespace(command="connect", until_stopped=True, stdin_updates=True,
-                               transport="bluetooth", interval=1.0, jitter=False)
+                               transport="bluetooth", interval=1.0, jitter=True, jitter_radius=2.0)
         await exchange(args, 0, Delivery(), link, auth, local, emit, lambda: True, read_update)
     finally:
         await link.close()
 
 
-def target_command(latitude, longitude):
-    return json.dumps(dict(latitude=latitude, longitude=longitude), allow_nan=False).encode() + b"\n"
+def target_command(latitude, longitude, jitter, radius):
+    """将本次选点和抖动半径（米）冻结为同一条发送命令。"""
+    return json.dumps(dict(latitude=latitude, longitude=longitude, jitter=jitter, jitter_radius=radius), allow_nan=False).encode() + b"\n"

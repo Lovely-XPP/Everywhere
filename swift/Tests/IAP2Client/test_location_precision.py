@@ -1,4 +1,4 @@
-"""核对 iAP2 经纬度编码精度、分钟进位和五米取样范围。"""
+"""核对 iAP2 经纬度编码精度、分钟进位和自定义半径的取样范围。"""
 import math
 import random
 import unittest
@@ -24,15 +24,24 @@ class LocationPrecisionTests(unittest.TestCase):
     def test_radius_including_poles_and_date_line(self):
         generator = random.Random(514)
         with patch("accessory_location.profile.random.random", generator.random):
-            for lat, lon in [(23.1, 113.4), (0, 179.9999999), (90, 180), (-90, -180)]:
-                distances = []
-                for _ in range(256):
-                    y, x = jittered_point(lat, lon)
-                    self.assertTrue(-90 <= y <= 90 and -180 <= x < 180)
-                    a = (math.sin(math.radians(y - lat) / 2) ** 2
-                         + math.cos(math.radians(y)) * math.cos(math.radians(lat))
-                         * math.sin(math.radians(x - lon) / 2) ** 2)
-                    distances.append(2 * 6_371_008.8 * math.asin(math.sqrt(a)))
-                self.assertLessEqual(max(distances), 5)
-                self.assertGreater(max(distances), 4.8)
-                self.assertLess(min(distances), 1)
+            for radius in (0.5, 2.0, 17.25):
+                for lat, lon in [(23.1, 113.4), (0, 179.9999999), (90, 180), (-90, -180)]:
+                    distances = []
+                    for _ in range(256):
+                        y, x = jittered_point(lat, lon, radius)
+                        self.assertTrue(-90 <= y <= 90 and -180 <= x < 180)
+                        a = (math.sin(math.radians(y - lat) / 2) ** 2
+                             + math.cos(math.radians(y)) * math.cos(math.radians(lat))
+                             * math.sin(math.radians(x - lon) / 2) ** 2)
+                        distances.append(2 * 6_371_008.8 * math.asin(math.sqrt(a)))
+                    self.assertLessEqual(max(distances), radius)
+                    self.assertGreater(max(distances), radius * 0.95)
+                    self.assertLess(min(distances), radius * 0.2)
+
+    def test_default_zero_and_invalid_radius(self):
+        with patch("accessory_location.profile.random.random", return_value=0.5):
+            self.assertEqual(jittered_point(22, 114), jittered_point(22, 114, 2))
+        self.assertEqual(jittered_point(-90, 180, 0), (-90, 180))
+        for value in (-1, float("nan"), float("inf"), True, "2", 20_015_115):
+            with self.assertRaises(ValueError):
+                jittered_point(22, 114, value)

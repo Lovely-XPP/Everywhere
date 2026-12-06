@@ -21,7 +21,15 @@ struct MacConsoleView: View {
 
     @StateObject private var iap2 = IAP2LocationSession()
     @AppStorage("iap2.authHelper") private var iap2Helper = ""
-    @AppStorage("iap2.positionJitter") private var positionJitter = true
+    @State private var positionJitter = true
+    @AppStorage("iap2.jitterRadiusMeters") private var savedRadius = 2.0
+    @State private var radiusText = "2"
+    /// 使用当前输入生成发送快照；空值、非有限值及超出地球半周长的半径不能提交。
+    private var radiusMeters: Double? {
+        guard let value = Double(radiusText.replacingOccurrences(of: ",", with: ".")),
+              (0...20_015_114).contains(value) else { return nil }
+        return value
+    }
     @StateObject private var book = PlaceBook()
     @State private var browserTab: PlaceTab?
     @State private var namedPlace: BookPlace?
@@ -32,14 +40,6 @@ struct MacConsoleView: View {
                                                           span: .init(latitudeDelta: 0.5, longitudeDelta: 0.5))
     /// 窗口持有遥控主机，切换设备面板时继续维护 Wi-Fi 和 USB 连接。
     @StateObject private var remoteHost = RemoteHost()
-    /// 恢复确认绑定弹窗打开时的目标和会话，取消不会执行恢复。
-    private struct RestoreRequest: Identifiable {
-        let id = UUID()
-        let title: String
-        let message: String
-        let perform: () -> Void
-    }
-    @State private var restoreRequest: RestoreRequest?
     @State private var choosingMode = true
     @State private var tappedCoordinate: CLLocationCoordinate2D?
     @State private var section: InspectorSection = .place
@@ -72,6 +72,7 @@ struct MacConsoleView: View {
         .textFieldStyle(ConsoleFieldStyle())
         .toggleStyle(ConsoleToggleStyle())
         .disclosureGroupStyle(ConsoleDisclosureStyle())
+        .onAppear { radiusText = String(savedRadius > 0 && savedRadius <= 20_015_114 ? savedRadius : 2) }
         .onChange(of: datum) { old, new in
             guard let tappedCoordinate, let previous = old.point(at: tappedCoordinate),
                   previous == model.draftPoint, let corrected = new.point(at: tappedCoordinate) else { return }
@@ -87,9 +88,7 @@ struct MacConsoleView: View {
                 modeCard("蓝牙模式", detail: "连接 iAP2 配件会话或手机 Everywhere App", symbol: "antenna.radiowaves.left.and.right", tint: .indigo, mode: .iap2)
                 modeCard("软件模拟模式", detail: "自动识别 USB 和 Wi-Fi 设备", symbol: "cable.connector", tint: .teal, mode: .automatic)
             }
-            Picker("选点底图坐标系", selection: $datum) {
-                ForEach(MapDatum.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.consolePicker("选点底图坐标系", value: datum.rawValue, symbol: "map").frame(width: 200)
+
         }
         .padding(48)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -120,16 +119,42 @@ struct MacConsoleView: View {
         }.buttonStyle(.plain)
     }
 
+    /// 下次确认发送时捕获开关与半径，编辑设置不会改变进行中的输出。
+    @ViewBuilder private var jitterSettings: some View {
+        Toggle("精度随机抖动", isOn: $positionJitter)
+            .disabled(iap2.updatingPoint)
+        HStack {
+            Text("抖动半径")
+            Spacer()
+            TextField("2", text: $radiusText)
+                .accessibilityLabel("随机抖动半径（米）")
+                .frame(width: 74).disabled(!positionJitter)
+            Text("m")
+        }
+        .disabled(iap2.updatingPoint)
+        .help("下次发送位置时生效；关闭后发送原选点。")
+        .onChange(of: radiusText) { _, _ in if let radiusMeters, radiusMeters > 0 { savedRadius = radiusMeters } }
+        if positionJitter && radiusMeters == nil {
+            Text("请输入 0 至 20015114 米的有效半径。").font(.caption).foregroundStyle(.red)
+        }
+    }
+
     private var workspace: some View {
         HSplitView {
             mapPanel
                 .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .topLeading) {
+                    LocationWorkflowGuide(recoveryAction: model.backendMode.recoveryScope.button,
+                                          deviceLocation: model.backendMode.recoveryScope == .device)
+                        .frame(width: 240).padding(12)
+                }
             VStack(spacing: 0) {
                 inspectorHeader
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         switch section {
                         case .place:
+                            PlaceMapTools(satellite: $satellite, pins: $pins) { browserTab = $0 }
                             DestinationCard(book: book, point: model.draftPoint, name: placeName)
                             PlaceShortcuts(book: book) { browserTab = $0 }
                             coordinatePanel
@@ -158,28 +183,22 @@ struct MacConsoleView: View {
                     if model.backendMode == .iap2 {
                         VStack(alignment: .leading, spacing: 8) {
                             Label(iap2.status, systemImage: iap2.readyToSend ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right").font(.callout)
-                            Toggle("发送位置随机抖动（半径 5 米）", isOn: $positionJitter)
-                                .disabled(iap2.updatingPoint)
+                            jitterSettings
                             if iap2.running, let sent = iap2.acknowledgedPoint {
                                 Text(String(format: "已获回执的坐标  %.8f, %.8f", sent.latitude, sent.longitude))
                                     .font(.caption).monospacedDigit()
                             }
                             HStack {
-                                LocationSendButton(recoveryAction: "恢复真实定位") {
+                                LocationSendButton(recoveryAction: "恢复原始定位") {
                                     guard let point = model.draftPoint else { return nil }
-                                    return iap2.preparePointSend(point, jitter: positionJitter)
+                                    return iap2.preparePointSend(point, jitter: positionJitter, radiusMeters: radiusMeters ?? savedRadius)
                                 } label: {
                                     Label(iap2.needsResume ? "确认选点并继续发送" : "发送地图选点", systemImage: "location.fill")
                                 }
                                 .buttonStyle(MapActionStyle())
-                                .disabled(model.draftPoint == nil || !iap2.readyToSend)
-                                Button("恢复真实定位") {
-                                    if let perform = iap2.prepareRestore() {
-                                        let name = iap2.devices[iap2.address] ?? iap2.address
-                                        restoreRequest = RestoreRequest(title: "恢复真实定位",
-                                            message: "目标设备：\(name)\n将结束 iAP2 配件会话。请在 iPhone 地图点“我的位置”核对新样本；若仍停留在旧点，请关闭再打开定位服务。",
-                                            perform: perform)
-                                    }
+                                .disabled(model.draftPoint == nil || !iap2.readyToSend || (positionJitter && radiusMeters == nil))
+                                Button("恢复原始定位") {
+                                    iap2.prepareRestore()?()
                                 }
                                     .buttonStyle(MapActionStyle(prominent: false))
                                     .disabled(!iap2.canRestore)
@@ -206,13 +225,11 @@ struct MacConsoleView: View {
         .sheet(item: $browserTab) { tab in
             PlaceBrowser(book: book, tab: tab, region: visibleRegion, select: selectPlace)
         }
-        .alert(item: $restoreRequest) { request in
-            Alert(title: Text(request.title + "？"), message: Text(request.message),
-                  primaryButton: .default(Text(request.title), action: request.perform),
-                  secondaryButton: .cancel(Text("取消")))
-        }
         .frame(minWidth: 800, minHeight: 560)
-        .onChange(of: model.backendMode, initial: true) { _, mode in iap2.shareStatus(mode == .iap2) }
+        .onChange(of: model.backendMode, initial: true) { _, mode in
+            if mode == .iap2 && radiusMeters == nil { radiusText = String(savedRadius) }
+            iap2.shareStatus(mode == .iap2)
+        }
         .task(id: model.backendMode) {
             guard [.automatic, .modern].contains(model.backendMode) else { return }
             while !Task.isCancelled {
@@ -330,9 +347,6 @@ struct MacConsoleView: View {
                     namedPlace = nil
                     model.selectMapPoint(MapDatum.wgs84.display(point))
                 }
-            }
-            .overlay(alignment: .topLeading) {
-                PlaceMapTools(satellite: $satellite, pins: $pins) { browserTab = $0 }.padding(16)
             }
         }
     }
@@ -584,7 +598,7 @@ struct MacConsoleView: View {
     private var actionPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                LocationSendButton(recoveryAction: model.backendMode.recoveryScope.button) {
+                LocationSendButton(recoveryAction: model.backendMode.recoveryScope.button, deviceLocation: model.backendMode.recoveryScope == .device) {
                     guard let point = model.draftPoint, let device = model.selectedDeviceID,
                           let session = model.selectedDevice?.sessionVersion else { return nil }
                     let name = placeName
@@ -601,11 +615,7 @@ struct MacConsoleView: View {
                 .disabled(!model.canApply)
                 Button(model.backendMode.recoveryScope.button) {
                     guard let target = model.remoteTargets.first(where: { $0.id == model.selectedDeviceID }) else { return }
-                    let scope = target.recoveryScope ?? .device
-                    let name = model.devices[target.id]?.name ?? target.id
-                    restoreRequest = RestoreRequest(title: scope.button, message: "目标设备：\(name)\n" + scope.instructions) {
-                        Task { await model.restore(target) }
-                    }
+                    Task { await model.restore(target) }
                 }
                 .buttonStyle(MapActionStyle(prominent: false))
                 .disabled(!model.canClear)

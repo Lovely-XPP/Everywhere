@@ -1,6 +1,6 @@
 <h1 align="center">
   <img src="swift/Host/MacApp/VirtualLocation.png" width="112" height="112" alt="Everywhere app icon"><br>
-  Everywhere 0.2.3
+  Everywhere 0.2.4
 </h1>
 
 <p align="center">Pick a point on your macOS, Windows, or Linux desktop to simulate an iPhone or iPad’s location.</p>
@@ -32,8 +32,11 @@
 | Windows x64 | Run `.\package-windows.ps1` in PowerShell. [Windows build requirements (Chinese)](qt/README.md) | Double-click the standalone `.exe` in `Build/Exports/`. |
 
 1. **Connect your device.** Choose **Software simulation**, unlock the iPhone or iPad, and connect it to the computer with a USB data cable. Confirm trust, enable Developer Mode if prompted, and select the device in the console.
-2. **Send a location.** Pick a point on the map, choose **Send map point**, read the instructions, and select **I understand**. Open Diagnostics on the target device to check a fresh location sample.
-3. **Restore the location.** Keep the device connected, select **Restore real location**, and confirm. After the console acknowledges the clear request, check the next device sample to see whether it shows the actual location.
+2. **Turn off Location Services** on the target phone under Settings → Privacy & Security.
+3. **Choose a destination** on the map, through search, or by entering coordinates.
+4. **Send the location.** Choose **Send map point** and select **I understand**. Turn Location Services back on to check a fresh sample in Diagnostics.
+
+**Restore the location.** Keep the device connected and select **Restore original location**. After the console acknowledges the clear request, check the next device sample to see whether it shows the actual location.
 
 ### GitHub Actions packages
 
@@ -49,11 +52,11 @@ All five jobs extract `certificate.p7b` and `identity.pk8` from the [v0.1.0 rele
 
 On iPhone, open the on-device location source panel (本机定位来源), tap **Start monitoring** (开始检测), and allow location access while using the app. Each Core Location sample shows `isSimulatedBySoftware` and `isProducedByAccessory` separately. The panel warns when the software simulation flag is `true` and shows **Unknown** when source information is missing. It retains the last sample and timestamp when you stop monitoring or leave the app. Monitoring works independently of the Mac.
 
-Open **Diagnostics** at the top left of the map to see coordinates, horizontal accuracy, sample time, source flags, and network information. The home screen and diagnostics share one location subscription. Comparing Wi-Fi access points on a physical device requires an app signed with the Access Wi-Fi Information entitlement.
+Open **Diagnostics** in the right sidebar to see coordinates, horizontal accuracy, sample time, source flags, and network information. The home screen and diagnostics share one location subscription. Comparing Wi-Fi access points on a physical device requires an app signed with the Access Wi-Fi Information entitlement.
 
 ## Restore the device’s location
 
-Select the target in the Mac console, or tap **Restore real location** (恢复真实定位) on the connected phone and confirm. Keep the connection active until the host acknowledges the clear request. On the target, tap the current-location button in Maps or check a fresh sample in Everywhere’s diagnostics. If the old location persists, restart the device and check again. If the request times out or the device disconnects, reconnect to the same device, refresh the list, and retry.
+Select the target in the Mac console, or tap **Restore original location** (恢复原始定位) on the connected phone. Keep the connection active until the host acknowledges the clear request. On the target, tap the current-location button in Maps or check a fresh sample in Everywhere’s diagnostics. If the old location persists, restart the device and check again. If the request times out or the device disconnects, reconnect to the same device, refresh the list, and retry.
 
 In Bluetooth receiver mode, **Clear Bluetooth location** removes the marker from the phone app and leaves the receiver active. In the simulator, **Clear simulator location** may leave the simulator without a new location sample.
 
@@ -62,6 +65,8 @@ In Bluetooth receiver mode, **Clear Bluetooth location** removes the marker from
 At startup, choose **Bluetooth accessory** or **Software simulation**. Software simulation lists devices found over USB and Wi-Fi. Select the target from that list. The packaged Mac app includes its own Python runtime and developer location service, so the bundled backend can set, change, and clear a location without Xcode on the target Mac. After ending the session, use the control on the right to return to mode selection.
 
 In the Swift apps, choose **GCJ-02** for a mainland China basemap that uses that coordinate system. Everywhere converts map selections back to WGS 84. Choose **WGS 84** for a native WGS 84 basemap. Manual entries, saved places, and coordinates sent to the device use WGS 84.
+
+A translucent guide sits in the upper-left corner of the map. Select its heading to collapse or expand the steps. Place, layer, device, session and send controls share the right sidebar. On narrow screens, tap Settings to open it from the right. iAP2 senders start with jitter enabled on every launch, using the last positive radius or 2 metres by default. Turning jitter off or entering zero applies only to the current run. Changes take effect the next time you send a point.
 
 **Send a point.** On Mac, iPhone, and iPad, sending a new or replacement point opens the Location Services instructions. Tap **I understand** (我已知晓) to send the command or **Cancel** to return to the map.
 
@@ -75,7 +80,7 @@ The Mac app includes a Bluetooth client, an RFCOMM bridge, and an MFi v3 authent
 2. For a new phone, click **Connect new iPhone** and select it in the device panel. The Mac opens a Classic Bluetooth connection, discovers the iAP2 service, and requests authentication. Confirm any system pairing prompt. For a paired phone, select it under **Existing iPhone connections** (已有iPhone连接). Select it again to retry a failed or closed connection.
 3. When the console reports that accessory authentication passed, the iPhone has accepted the identity for that session. The Mac keeps the connection open after authentication and identification. Select a point and confirm **Send map point** (发送地图选点). On the iPhone, open Maps and request the current location. The console reports authentication events, location requests, and link acknowledgments. Check an independent Core Location sample on the phone to see whether the system adopted the point.
 
-Transmission pauses while the phone suspends its subscription and resumes when it subscribes again. After a brief disconnect the client makes up to two reconnect attempts, after 2 and 5 seconds. After reauthentication, confirm the selected point again. Sending resumes when the phone resubscribes. To change points, send the new selection on the same connection and wait for its acknowledgment. **Restore real location** ends the selected accessory session after confirmation. Check a fresh Core Location sample to confirm recovery.
+Transmission pauses while the phone suspends its subscription and resumes when it subscribes again. After a brief disconnect the client makes up to two reconnect attempts, after 2 and 5 seconds. After reauthentication, confirm the selected point again. Sending resumes when the phone resubscribes. To change points, send the new selection on the same connection and wait for its acknowledgment. **Restore original location** ends the selected accessory session with one click. Check a fresh Core Location sample to confirm recovery.
 
 To monitor the session from the phone, open **Connection settings → Bluetooth → Phone scans Mac** and select the Mac running iAP2. An encrypted, read-only Bluetooth service reports the target, handshake, authentication, failures, and session end. This status channel requires no receiver code.
 
@@ -176,14 +181,14 @@ On the phone, choose **Wi-Fi → Enter address manually** and enter the public h
    | USB | Plug in the trusted device and choose **Connect USB phone**. A single device is detected automatically. If several are attached, select the target first. | Choose USB, enter the code, enable USB reception, and keep the app in the foreground. The Mac reaches the app through local `usbmuxd`. Both peers authenticate over TLS. No IP address or separate `iproxy` installation is needed. |
    | Wi-Fi | Prepare the previously bound device and enable network remote control. To verify its wireless developer connection by address, enter the phone’s IP in the Wi-Fi backend and choose **Verify connection**. | Join the same LAN and allow Local Network access. Enter the Mac’s IP and listening port or choose a Bonjour host. An existing USB binding lets you reuse the saved pairing. |
 
-4. Once the phone reports that it is bound to this device, search for a place, tap the map, enter coordinates, or open a favorite. Tap **Apply to this device**. Apply again to move, or tap **Restore real location** to finish. The Mac manages the session while the mobile app is in the background. On return, the phone attempts to reconnect and queries the session status.
+4. Once the phone reports that it is bound to this device, search for a place, tap the map, enter coordinates, or open a favorite. Tap **Apply to this device**. Apply again to move, or tap **Restore original location** to finish. The Mac manages the session while the mobile app is in the background. On return, the phone attempts to reconnect and queries the session status.
 5. Open diagnostics on the target. Compare the action time, coordinates, and horizontal accuracy. Record the first fresh sample after applying the point and the first sample showing recovery after clearing it.
 
 Pairing credentials are stored in Keychain. **Forget this Mac** on the phone removes the local credential for the current transport. **Revoke pairing** on the Mac invalidates existing credentials for both transports. If the cable is unplugged during an active session, the result becomes unknown. Reconnect to the same device and clear before sending another point. Leaving the remote screen leaves the host session active.
 
 ### Search, favorites, and recent places
 
-On Mac, iPhone, and iPad, search and map layers are above the map. Favorites and recent places are below the destination card. MapKit accepts place names, addresses, and landmarks. Selecting a result moves the map and updates the draft. You can name, rename, remove, or open a favorite from its map marker. The layers menu offers standard and satellite maps.
+On Mac, iPhone, and iPad, search and map layers are in the right sidebar. Favorites and recent places are below the destination card. MapKit accepts place names, addresses, and landmarks. Selecting a result moves the map and updates the draft. You can name, rename, remove, or open a favorite from its map marker. The layers menu offers standard and satellite maps.
 
 Each device stores its own favorites and 20 most recently applied distinct locations. Reusing a location moves it to the top. You can clear recent places separately. Browsing the map, selecting a point, and saving favorites all work before connecting to the Mac.
 

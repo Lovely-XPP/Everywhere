@@ -87,8 +87,7 @@ class Desk(W.QMainWindow):
         layout.addWidget(chooser(self))
         layout.addWidget(workspace(self))
         self.select_datum(self.settings.value('map/gcj',False,type=bool))
-        for field in (self.start_datum,self.place_datum):
-            field.currentIndexChanged.connect(lambda _,picker=field:self.select_datum(picker.currentData()))
+        self.place_datum.currentIndexChanged.connect(lambda _:self.select_datum(self.place_datum.currentData()))
         self.map.show_favorites=self.settings.value('map/favoritesVisible',True,type=bool)
         self.refresh_places()
         W.QApplication.instance().paletteChanged.connect(self.update_appearance)
@@ -110,9 +109,8 @@ class Desk(W.QMainWindow):
     def select_datum(self,gcj):
         # This preference labels the basemap. The Qt renderer uses aligned WGS 84 coordinates.
         self.settings.setValue('map/gcj',gcj)
-        for field in (self.start_datum,self.place_datum):
-            with C.QSignalBlocker(field):
-                field.setCurrentIndex(field.findData(gcj))
+        with C.QSignalBlocker(self.place_datum):
+            self.place_datum.setCurrentIndex(self.place_datum.findData(gcj))
 
     def refresh_places(self):
         favorites=self.records('favorites')
@@ -260,6 +258,7 @@ class Desk(W.QMainWindow):
         self.ble_connect.setText('开启电脑蓝牙广播' if reverse else '连接手机')
         self.ble_connect.setEnabled(not self.busy and not self.reverse_started if reverse else ready and not self.bt.ble_id)
         self.jitter.setVisible(classic)
+        self.guide.configure(app_marker=not (classic or sw))
         self.code.setVisible(not sw and not classic)
         self.device_stop.setVisible(not sw)
         self.device_stop.setText('停止广播' if reverse else '断开连接')
@@ -284,7 +283,7 @@ class Desk(W.QMainWindow):
             self.status.setText(prompt)
         self.apply.setEnabled(ready and valid and can_send)
         self.clear.setEnabled(ready and self.send_ready(recover=True))
-        self.clear.setText('恢复真实定位' if sw or classic else '清除手机 App 标记')
+        self.clear.setText('恢复原始定位' if sw or classic else '清除蓝牙位置')
         self.back.setEnabled(not self.busy)
 
     def send_ready(self, recover=False):
@@ -476,18 +475,9 @@ class Desk(W.QMainWindow):
             self.job(self.soft.prepare(serial),lambda _,e:None if e else self.log('设备已确认 Wi-Fi 设置，可以拔线后刷新'))
 
     def confirm_send(self):
-        return confirm(self,'发送选点前请确认',
-                       '发送后，在目标设备的「设置 → 隐私与安全性 → 定位服务」关闭再打开定位服务。','我已知晓',
-                       detail='如需恢复，先点击恢复或停止会话，再关闭并打开定位服务。仍未生效时，请重启手机。')
-
-    def confirm_restore(self):
-        action=self.clear.text()
-        instructions={
-            'classic':'将结束 iAP2 配件会话。请在 iPhone 地图点“我的位置”核对新样本；若仍停留在旧点，请关闭再打开定位服务。',
-            'software':'将通过所选设备的开发定位服务清除模拟位置。请保持连接，随后在手机地图或诊断页核对新样本。',
-        }
-        return confirm(self,action+'？','目标设备：'+self.devices.currentText(),action,
-                       detail=instructions.get(self.mode,'将清除 Everywhere 手机上的蓝牙位置标记，保留接收连接。'))
+        message=('请确认已在目标手机的「设置 → 隐私与安全性 → 定位服务」关闭定位。发送后，请重新打开手机定位服务，查看新的位置。'
+                 if self.mode in ('classic','software') else '本次将更新手机应用内的蓝牙位置标记。')
+        return confirm(self,'发送选点前请确认',message,'我已知晓',detail='需要恢复时，点击「'+self.clear.text()+'」。')
 
     def send(self,action):
         recover=action=='clear'
@@ -495,7 +485,8 @@ class Desk(W.QMainWindow):
             return
         dev=self.devices.currentData()
         mode,epoch=self.mode,self.epoch
-        code,jitter,link=self.code.text(),self.jitter.isChecked(),self.transport.currentData()
+        code,jitter,link=self.code.text(),self.jitter.toggle.isChecked(),self.transport.currentData()
+        radius=self.jitter.radius.value()
         proc,generation,client=self.bt.proc,self.bt.generation,self.bt.ble
         broadcast=self.reverse.proc
         session=self.soft.devices.get(device_key(dev)) if mode=='software' else None
@@ -506,7 +497,7 @@ class Desk(W.QMainWindow):
         except ValueError as error:
             self.log(str(error))
             return
-        if not (self.confirm_restore() if recover else self.confirm_send()):
+        if not recover and not self.confirm_send():
             return
         if self.epoch!=epoch or self.devices.currentData()!=dev or not self.send_ready(recover):
             self.log('连接已变化，请重新选择设备')
@@ -520,7 +511,7 @@ class Desk(W.QMainWindow):
                     await self.bt.restore_accessory(dev,proc,generation)
                     await self.beacon.stop()
                     return '配件位置输出已结束，请在 iPhone 地图核对新的定位样本。'
-                await self.bt.update_point(dev,coords,jitter,proc,generation)
+                await self.bt.update_point(dev,coords,jitter,proc,generation,radius=radius)
                 return '选点已提交，等待手机订阅和链路回执'
             if mode=='reverse':
                 await self.reverse.marker(dev,code,coords,broadcast)

@@ -134,13 +134,13 @@ class Bluetooth:
         self.reader = asyncio.create_task(self.watch(self.proc))
         self.changed()
 
-    async def update_point(self, address, coords, jitter, connection, generation):
+    async def update_point(self, address, coords, jitter, connection, generation, *, radius=2.0):
         if not self.ready or self.proc is not connection or self.generation != generation or address != self.classic_id:
             raise ValueError("连接已变化，请重新确认选点")
         lat, lon = coords
         self.updating = True
         try:
-            self.proc.stdin.write((json.dumps(dict(latitude=lat, longitude=lon, jitter=jitter,
+            self.proc.stdin.write((json.dumps(dict(latitude=lat, longitude=lon, jitter=jitter, jitter_radius=radius,
                                                    generation=generation)) + '\n').encode())
             self.has_target = True
             await self.proc.stdin.drain()

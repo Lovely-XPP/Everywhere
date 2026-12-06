@@ -56,9 +56,9 @@ class Accessory(unittest.IsolatedAsyncioTestCase):
         await event('authentication_succeeded')
         self.assertTrue(host.ready)
         proc.stdin.write.assert_not_called()
-        await host.update_point(address, (22, 114), True, proc, 0)
+        await host.update_point(address, (22, 114), True, proc, 0, radius=7.5)
         self.assertEqual(json.loads(proc.stdin.write.call_args.args[0]),
-                         dict(latitude=22, longitude=114, jitter=True, generation=0))
+                         dict(latitude=22, longitude=114, jitter=True, jitter_radius=7.5, generation=0))
         self.assertFalse(host.ready)
         await event('target_updated')
         self.assertTrue(host.ready)

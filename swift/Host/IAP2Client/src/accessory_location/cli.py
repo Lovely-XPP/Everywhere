@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from .auth import AuthenticationProvider
 from .link import Link
-from .profile import coordinate, identity, jittered_point, location_message, location_sentences
+from .profile import coordinate, identity, jittered_point, location_message, location_sentences, radius_meters
 from .transport import BluetoothStream, controller_address
 from .wire import parameters
 
@@ -130,6 +130,7 @@ async def exchange(args, generation, delivery, link, auth, local_address, emit, 
                 lat, lon = target["latitude"], target["longitude"]
                 coordinate(lat, True)
                 coordinate(lon, False)
+                args.jitter_radius = radius_meters(target.get("jitter_radius", getattr(args, "jitter_radius", 2.0)))
                 args.latitude, args.longitude = lat, lon
                 if "jitter" in target:
                     args.jitter = target["jitter"] is True
@@ -200,7 +201,7 @@ async def exchange(args, generation, delivery, link, auth, local_address, emit, 
             if due:
                 latitude, longitude = args.latitude, args.longitude
                 if args.jitter:
-                    latitude, longitude = jittered_point(latitude, longitude)
+                    latitude, longitude = jittered_point(latitude, longitude, args.jitter_radius)
                 sentences = location_sentences(latitude, longitude)
                 await link.send(location_message([sentences[i] for i in due]))
                 last_sent.update({i: now for i in due})
@@ -231,14 +232,15 @@ def main():
         lifetime = command.add_mutually_exclusive_group()
         lifetime.add_argument("--duration", type=float, default=20 if name == "probe" else 60)
         if name == "connect":
-            command.set_defaults(until_stopped=True, stdin_updates=True, interval=1, jitter=False)
+            command.set_defaults(until_stopped=True, stdin_updates=True, interval=1, jitter=True, jitter_radius=2.0)
         if name == "send":
             lifetime.add_argument("--until-stopped", action="store_true", help="Keep the sending session open until stopped or disconnected")
             command.add_argument("--stdin-updates", action="store_true", help="Read coordinate updates as JSON lines from the host pipe")
             command.add_argument("--latitude", type=float, required=True)
             command.add_argument("--longitude", type=float, required=True)
             command.add_argument("--interval", type=float, default=1)
-            command.add_argument("--jitter", action="store_true", help="Sample within 5 metres of the target for each update")
+            command.add_argument("--jitter", action=argparse.BooleanOptionalAction, default=True)
+            command.add_argument("--jitter-radius", type=float, default=2.0, help="Sampling radius in metres (default 2)")
 
     args = parser.parse_args()
     if args.transport == "bluetooth" and not args.device:
@@ -247,6 +249,7 @@ def main():
         parser.error("duration must be between 0 and 3600 seconds")
     if args.command == "send":
         try:
+            radius_meters(args.jitter_radius)
             coordinate(args.latitude, True)
             coordinate(args.longitude, False)
             if not math.isfinite(args.interval) or args.interval < 1:
