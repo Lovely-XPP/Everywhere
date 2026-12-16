@@ -8,8 +8,8 @@ from pathlib import Path
 # 项目目标 API 的选择下限，与 APK 的最低安装 API 28 独立。
 MIN_TARGET_API = 34
 MIN_BUILD_TOOLS = (35, 0, 0)
-TOOLS = ("aapt", "aapt2", "aidl", "apksigner", "zipalign")
-# Qt 6.8 的两套官方 Android NDK，缺失时沿用项目的 r26b。
+TOOLS = ("aapt", "aapt2", "aidl", "apksigner", "zipalign", "dexdump")
+# CI 固定 r27c。本机可显式指定 Qt Kit 对应的更新版本。
 NDK_REVISIONS = ("26.1.10909125", "27.2.12479018")
 
 
@@ -41,17 +41,6 @@ def sdkmanager(sdk):
     return None
 
 
-def available_apis(sdk):
-    """按 python-for-android 的 list target 格式读取该 SDK 可用于构建的 API。"""
-    manager = sdkmanager(sdk)
-    if not manager or not executable(manager.with_name("avdmanager")):
-        raise SystemExit(f"Android SDK 缺少 avdmanager，请安装完整的 Command-line Tools：{sdk}")
-    env = dict(os.environ, ANDROID_HOME=str(sdk), ANDROID_SDK_ROOT=str(sdk))
-    targets = subprocess.check_output([manager.with_name("avdmanager"), "list", "target"],
-                                      env=env, text=True)
-    return {int(value) for value in re.findall(r"^ *API level: ([0-9]+)", targets, re.M)}
-
-
 def ndk_revision(path):
     """从安装元数据读取 NDK 版本，同时检查原生构建工具是否存在。"""
     properties = path / "source.properties"
@@ -65,7 +54,7 @@ def ndk_revision(path):
 def select(sdk, ndk_override=None):
     """按安装内容选择目标 API、平台目录、Build Tools 和 NDK，并列出缺少的包。"""
     missing = []
-    # Buildozer 的 android.api 接受整数。新版 SDK 可把同一整级平台命名为 android-N.0。
+    # Qt 直接读取已安装的 SDK。旧 avdmanager 不能正确枚举 android-N.0 目录。
     platforms = {}
     for directory in directories(sdk / "platforms"):
         match = re.fullmatch(r"android-([1-9][0-9]*)(?:\.0)?", directory.name)
@@ -82,12 +71,7 @@ def select(sdk, ndk_override=None):
     requested = os.getenv("EVERYWHERE_ANDROID_API")
     if requested and (not re.fullmatch(r"[1-9][0-9]*", requested) or int(requested) < MIN_TARGET_API):
         raise SystemExit(f"需要 API {MIN_TARGET_API} 或更新的整级平台：{requested}")
-    visible = available_apis(sdk)
-    usable = platforms.keys() & visible
-    api = int(requested) if requested else max(usable, default=MIN_TARGET_API)
-    if api in platforms and api not in visible:
-        raise SystemExit(f"平台 {platforms[api].name} 已安装，但 avdmanager 未列出 API {api}。"
-                         f"请更新 Command-line Tools 或选择可见的稳定平台。可见 API：{sorted(visible)}")
+    api = int(requested) if requested else max(platforms, default=MIN_TARGET_API)
     platform = platforms.get(api, sdk / f"platforms/android-{api}")
     if api not in platforms:
         missing.append(f"platforms;android-{api}")
@@ -108,14 +92,14 @@ def select(sdk, ndk_override=None):
     root = sdk / "ndk"
     if ndk_override:
         ndk = Path(ndk_override).expanduser().resolve()
-        if ndk_revision(ndk) not in NDK_REVISIONS:
+        if revision(ndk_revision(ndk) or "") < revision(NDK_REVISIONS[0]):
             if not ndk.exists() and ndk.parent == root and ndk.name in NDK_REVISIONS:
                 missing.append(f"ndk;{ndk.name}")
             else:
-                raise SystemExit(f"指定的 NDK 缺少可执行工具或版本不匹配（需要 r26b 或 r27c）：{ndk}")
+                raise SystemExit(f"指定的 NDK 缺少可执行工具或版本不匹配（需要 r26b 或更新版本）：{ndk}")
     else:
         ndk = next((root / v for v in reversed(NDK_REVISIONS)
-                    if ndk_revision(root / v) == v), root / NDK_REVISIONS[0])
+                    if ndk_revision(root / v) == v), root / NDK_REVISIONS[-1])
         if ndk_revision(ndk) not in NDK_REVISIONS:
             missing.append(f"ndk;{ndk.name}")
     if not executable(sdk / "platform-tools/adb"):

@@ -58,7 +58,7 @@ jobs:
           fi
           echo "EVERYWHERE_PORTABLE_PYTHON=$py" >> "$GITHUB_ENV"
       - uses: ./.github/actions/prepare-mfi
-      - name: Package Swift MacHost and verify its architecture
+      - name: Package Swift MacHost Release and verify its architecture
         env:
           MACHO_ARCH: ${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}
         run: |

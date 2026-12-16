@@ -1,4 +1,5 @@
 #!/bin/sh
+# 兼容原命令，分发统一交给 C++ Qt Release 入口。
 set -eu
 root=$(cd "$(dirname "$0")" && pwd -P)
-exec python3 "$root/qt/package_posix.py" --platform Linux "$@"
+exec "$root/package-linux.sh" "$@"

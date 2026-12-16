@@ -21,7 +21,8 @@ struct MacConsoleView: View {
 
     @StateObject private var iap2 = IAP2LocationSession()
     @AppStorage("iap2.authHelper") private var iap2Helper = ""
-    @State private var positionJitter = true
+    /// 开关和米制半径分别保存，关闭抖动不会重置半径。
+    @AppStorage("iap2.jitterEnabled") private var positionJitter = false
     @AppStorage("iap2.jitterRadiusMeters") private var savedRadius = 2.0
     @State private var radiusText = "2"
     /// 使用当前输入生成发送快照；空值、非有限值及超出地球半周长的半径不能提交。
@@ -41,6 +42,10 @@ struct MacConsoleView: View {
     /// 窗口持有遥控主机，切换设备面板时继续维护 Wi-Fi 和 USB 连接。
     @StateObject private var remoteHost = RemoteHost()
     @State private var choosingMode = true
+    @State private var showsInspector = true
+    @State private var inspectorWidth: CGFloat = 390
+    @State private var dragStart: CGFloat?
+    @State private var resizing = false
     @State private var tappedCoordinate: CLLocationCoordinate2D?
     @State private var section: InspectorSection = .place
 
@@ -72,7 +77,7 @@ struct MacConsoleView: View {
         .textFieldStyle(ConsoleFieldStyle())
         .toggleStyle(ConsoleToggleStyle())
         .disclosureGroupStyle(ConsoleDisclosureStyle())
-        .onAppear { radiusText = String(savedRadius > 0 && savedRadius <= 20_015_114 ? savedRadius : 2) }
+        .onAppear { radiusText = String((0...20_015_114).contains(savedRadius) ? savedRadius : 2) }
         .onChange(of: datum) { old, new in
             guard let tappedCoordinate, let previous = old.point(at: tappedCoordinate),
                   previous == model.draftPoint, let corrected = new.point(at: tappedCoordinate) else { return }
@@ -100,6 +105,7 @@ struct MacConsoleView: View {
             model.changeBackendMode(mode)
             guard model.backendMode == mode else { return }
             section = .devices
+            showsInspector = true
             choosingMode = false
         } label: {
             VStack(alignment: .leading, spacing: 14) {
@@ -133,92 +139,39 @@ struct MacConsoleView: View {
         }
         .disabled(iap2.updatingPoint)
         .help("下次发送位置时生效；关闭后发送原选点。")
-        .onChange(of: radiusText) { _, _ in if let radiusMeters, radiusMeters > 0 { savedRadius = radiusMeters } }
+        .onChange(of: radiusText) { _, _ in if let radiusMeters { savedRadius = radiusMeters } }
         if positionJitter && radiusMeters == nil {
             Text("请输入 0 至 20015114 米的有效半径。").font(.caption).foregroundStyle(.red)
         }
     }
 
+    /// 地图延伸到浮窗下，右侧安全区留给控制台，防止镜头居中时选点被遮住。
     private var workspace: some View {
-        HSplitView {
+        GeometryReader { geometry in
+            let width = min(inspectorWidth, max(0, geometry.size.width - 420))
+            let reserved = showsInspector ? width + 18 : 0
             mapPanel
-                .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+                .mapViewport(size: geometry.size, reserved: reserved)
                 .overlay(alignment: .topLeading) {
                     LocationWorkflowGuide(recoveryAction: model.backendMode.recoveryScope.button,
                                           deviceLocation: model.backendMode.recoveryScope == .device)
-                        .frame(width: 240).padding(12)
+                        .frame(width: 252).padding(18)
                 }
-            VStack(spacing: 0) {
-                inspectorHeader
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        switch section {
-                        case .place:
-                            PlaceMapTools(satellite: $satellite, pins: $pins) { browserTab = $0 }
-                            DestinationCard(book: book, point: model.draftPoint, name: placeName)
-                            PlaceShortcuts(book: book) { browserTab = $0 }
-                            coordinatePanel
-                        case .devices:
-                            if model.backendMode.usesBluetoothWorkspace {
-                                bluetoothConnectionPanel
-                                if model.backendMode == .iap2 {
-                                    IAP2ConfigurationView(session: iap2, helper: $iap2Helper)
-                                } else {
-                                    devicePanel
-                                }
-                            } else {
-                                devicePanel
-                                DisclosureGroup("高级连接设置") { backendPanel }
-                                RemoteHostPanel(model: model, host: remoteHost)
-                            }
-                        case .session:
-                            if model.backendMode == .iap2 { Text(iap2.status) } else { statusPanel }
-                        }
+                .overlay(alignment: .topTrailing) {
+                    inspector
+                        .frame(width: width, height: max(0, geometry.size.height - 36), alignment: .top)
+                        .mapGlass()
+                        .overlay(alignment: .leading) { resizeGrip(width: width) }
+                        .padding(18)
+                        .opacity(showsInspector ? 1 : 0)
+                        .disabled(!showsInspector)
+                        .allowsHitTesting(showsInspector)
+                        .accessibilityHidden(!showsInspector)
+                    if !showsInspector {
+                        MapPanelToggle("控制台") { showsInspector = true }
+                            .padding(.horizontal, 14).padding(.vertical, 5).mapGlass().padding(18)
                     }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: .infinity)
-                Group {
-                    if model.backendMode == .iap2 {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label(iap2.status, systemImage: iap2.readyToSend ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right").font(.callout)
-                            jitterSettings
-                            if iap2.running, let sent = iap2.acknowledgedPoint {
-                                Text(String(format: "已获回执的坐标  %.8f, %.8f", sent.latitude, sent.longitude))
-                                    .font(.caption).monospacedDigit()
-                            }
-                            HStack {
-                                LocationSendButton(recoveryAction: "恢复原始定位") {
-                                    guard let point = model.draftPoint else { return nil }
-                                    return iap2.preparePointSend(point, jitter: positionJitter, radiusMeters: radiusMeters ?? savedRadius)
-                                } label: {
-                                    Label(iap2.needsResume ? "确认选点并继续发送" : "发送地图选点", systemImage: "location.fill")
-                                }
-                                .buttonStyle(MapActionStyle())
-                                .disabled(model.draftPoint == nil || !iap2.readyToSend || (positionJitter && radiusMeters == nil))
-                                Button("恢复原始定位") {
-                                    iap2.prepareRestore()?()
-                                }
-                                    .buttonStyle(MapActionStyle(prominent: false))
-                                    .disabled(!iap2.canRestore)
-                            }
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(MapPalette.desktopSurface, in: RoundedRectangle(cornerRadius: 16))
-                        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.08)) }
-                    } else { commandBar }
-                }.padding([.horizontal, .bottom], 12)
-            }
-            .frame(minWidth: 350, idealWidth: 390, maxWidth: 470, maxHeight: .infinity)
-            .background {
-                LinearGradient(stops: [
-                    .init(color: MapPalette.desktopWash, location: 0),
-                    .init(color: MapPalette.workspace, location: 0.52),
-                    .init(color: MapPalette.workspace, location: 1)
-                ], startPoint: .topTrailing, endPoint: .bottomLeading)
-            }
         }
         .groupBoxStyle(MapPanelStyle())
         .tint(.indigo)
@@ -253,6 +206,92 @@ struct MacConsoleView: View {
         }
     }
 
+    /// 使用全局位移，拖动过程中浮窗左沿本身也会移动。
+    private func resizeGrip(width: CGFloat) -> some View {
+        Capsule()
+            .fill(.secondary.opacity(resizing ? 0.65 : 0.30))
+            .frame(width: 3, height: 38)
+            .frame(width: 11).frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                resizing = hovering
+                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStart == nil { dragStart = width }
+                    inspectorWidth = min(470, max(350, (dragStart ?? width) - value.translation.width))
+                }
+                .onEnded { _ in dragStart = nil })
+            .help("拖动调整控制台宽度")
+    }
+
+    /// 标题和主要操作固定，中间内容独立滚动。收起浮窗时保留设备会话及当前页面。
+    private var inspector: some View {
+        VStack(spacing: 0) {
+            inspectorHeader
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch section {
+                    case .place:
+                        PlaceMapTools(satellite: $satellite, pins: $pins) { browserTab = $0 }
+                        DestinationCard(book: book, point: model.draftPoint, name: placeName)
+                        PlaceShortcuts(book: book) { browserTab = $0 }
+                        coordinatePanel
+                    case .devices:
+                        if model.backendMode.usesBluetoothWorkspace {
+                            bluetoothConnectionPanel
+                            if model.backendMode == .iap2 {
+                                IAP2ConfigurationView(session: iap2, helper: $iap2Helper)
+                            } else {
+                                devicePanel
+                            }
+                        } else {
+                            devicePanel
+                            DisclosureGroup("高级连接设置") { backendPanel }
+                            RemoteHostPanel(model: model, host: remoteHost)
+                        }
+                    case .session:
+                        if model.backendMode == .iap2 { Text(iap2.status) } else { statusPanel }
+                    }
+                }
+                .padding(.horizontal, 16).padding(.bottom, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: .infinity)
+            Group {
+                if model.backendMode == .iap2 {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(iap2.status, systemImage: iap2.readyToSend ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right").font(.callout)
+                        jitterSettings
+                        if iap2.running, let sent = iap2.acknowledgedPoint {
+                            Text(String(format: "已获回执的坐标  %.8f, %.8f", sent.latitude, sent.longitude))
+                                .font(.caption).monospacedDigit()
+                        }
+                        HStack {
+                            LocationSendButton(recoveryAction: "恢复原始定位") {
+                                guard let point = model.draftPoint else { return nil }
+                                return iap2.preparePointSend(point, jitter: positionJitter, radiusMeters: radiusMeters ?? savedRadius)
+                            } label: {
+                                Label(iap2.needsResume ? "确认选点并继续发送" : "发送地图选点", systemImage: "location.fill")
+                            }
+                            .buttonStyle(MapActionStyle())
+                            .disabled(model.draftPoint == nil || !iap2.readyToSend || (positionJitter && radiusMeters == nil))
+                            Button("恢复原始定位") {
+                                iap2.prepareRestore()?()
+                            }
+                                .buttonStyle(MapActionStyle(prominent: false))
+                                .disabled(!iap2.canRestore)
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .mapInset(radius: 16, prominent: true)
+                } else { commandBar }
+            }.padding([.horizontal, .bottom], 14).padding(.top, 12)
+        }
+    }
+
     /// 检查器顶部的页面选择在内容滚动时保持可见。
     private var inspectorHeader: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -262,7 +301,8 @@ struct MacConsoleView: View {
                     .frame(width: 32, height: 32)
                     .background(MapPalette.violet.gradient, in: RoundedRectangle(cornerRadius: 9))
                     .accessibilityHidden(true)
-                Text(model.backendMode.usesBluetoothWorkspace ? "蓝牙模式" : "软件模拟模式").font(.system(.title3, design: .rounded, weight: .semibold))
+                Text(model.backendMode.usesBluetoothWorkspace ? "蓝牙模式" : "软件模拟模式")
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
                 Spacer()
                 Button("切换模式") {
                     if model.backendMode.isBluetooth { model.changeBackendMode(.automatic) }
@@ -270,6 +310,7 @@ struct MacConsoleView: View {
                 }
                 .disabled(iap2.running || !model.canChangeBackendMode || remoteHost.enabled || remoteHost.usbDevice != nil || remoteHost.accessingKeychain)
                 .help("结束活动会话和遥控连接后可切换")
+                MapPanelToggle("收起控制台", compact: true) { showsInspector = false }
             }
             MapTabs(InspectorSection.allCases, selection: $section, title: { $0.rawValue }, icon: { $0.symbol })
         }
@@ -318,8 +359,7 @@ struct MacConsoleView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(MapPalette.desktopSurface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.primary.opacity(0.08)) }
+        .mapInset(radius: 16, prominent: true)
     }
 
     /// 地图仅展示并编辑草稿点；点击位置转换为经纬度，点击确认前不接触真机。

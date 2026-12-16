@@ -50,10 +50,8 @@ public struct PlaceMapTools: View {
                     .frame(width: 46, height: 46).contentShape(Rectangle())
             }.menuStyle(.button).accessibilityLabel("地图图层").help("地图图层")
         }
-        .buttonStyle(.plain).frame(maxWidth: 310)
-        .background(.regularMaterial, in: Capsule())
-        .overlay { Capsule().strokeBorder(.primary.opacity(0.10)) }
-        .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+        .buttonStyle(.plain).frame(maxWidth: .infinity)
+        .mapInset(radius: 20, prominent: true)
     }
 }
 

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>${MACOSX_BUNDLE_EXECUTABLE_NAME}</string>
+    <key>CFBundleIdentifier</key><string>com.virtuallocation.everywhere.qt</string>
+    <key>CFBundleName</key><string>EverywhereQt</string>
+    <key>CFBundleDisplayName</key><string>Everywhere</string>
+    <key>CFBundleIconFile</key><string>VirtualLocation.icns</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>${PROJECT_VERSION}</string>
+    <key>CFBundleVersion</key><string>${PROJECT_VERSION}</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>连接所选 iPhone 以传输选点，或向手机提供蓝牙状态。</string>
+    <key>NSLocalNetworkUsageDescription</key><string>发现和连接已配对的局域网 iPhone。</string>
+    <key>NSBonjourServices</key>
+    <array><string>_apple-mobdev2._tcp</string><string>_vloc-remote._tcp</string></array>
+</dict>
+</plist>

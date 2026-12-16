@@ -11,9 +11,11 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
 用法：./package.sh [--mac-only | --ios-only] [导出父目录]
-默认同时导出 Mac App、macOS ZIP、iPhone/iPad IPA；Build/Everywhere 指向最近一次完整导出。
+仅构建 Release，默认导出 Swift Mac App、macOS ZIP 和 iPhone/iPad IPA。
+Build/Everywhere 指向最近一次完整导出。
 单组件重建：./package.sh --iap2-helper 已暂存的.app
 Mac 签名：MAC_SIGN_IDENTITY；自备 Python：EVERYWHERE_IAP2_PYTHON、EVERYWHERE_PORTABLE_PYTHON。
+Mac 目标架构：EVERYWHERE_MAC_ARCH（默认本机架构，支持 arm64、x86_64），需匹配的 Python 环境。
 HELP
 }
 case "${1:-}" in
@@ -24,7 +26,12 @@ case "${1:-}" in
     -*) usage >&2; exit 2 ;;
 esac
 (( $# <= 1 )) || die '最多指定一个输出目录。'
+[[ ${1:-} != -* ]] || die '仅支持 Release 打包，请检查输出目录参数。'
 [[ $(uname -s) == Darwin ]] || die 'Swift 发布需要 macOS 与完整 Xcode。'
+mac_arch=${EVERYWHERE_MAC_ARCH:-$(uname -m)}
+if [[ $mode != ios && $mac_arch != arm64 && $mac_arch != x86_64 ]]; then
+    die 'EVERYWHERE_MAC_ARCH 必须为 arm64 或 x86_64。'
+fi
 
 # Python 打包子进程及构建工具不继承 iOS 签名密码。
 ios_password_provided=${EVERYWHERE_IOS_P12_PASSWORD+x}
@@ -95,7 +102,7 @@ PY
 freeze_helper() {
     local python=$1 name=$2 bundle_id=$3
     shift 3
-    local options=(--noconfirm --clean --onedir --windowed --noupx --name "$name"
+    local options=(--noconfirm --clean --onedir --windowed --noupx --target-arch "$mac_arch" --name "$name"
         --distpath "$work/dist" --workpath "$work/freeze" --specpath "$work"
         --osx-bundle-identifier "$bundle_id")
     if [[ "$identity" != - ]]; then options+=(--codesign-identity "$identity"); fi
@@ -111,9 +118,9 @@ package_iap2() {
     local plist="$helper/AccessoryLocation.app/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c 'Add :LSBackgroundOnly bool true' "$plist"
     /usr/libexec/PlistBuddy -c 'Add :NSBluetoothAlwaysUsageDescription string 通过经典蓝牙访问已配对的 iPhone。' "$plist"
-    xcrun clang -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$src/BridgeInfo.plist" \
-        -fobjc-arc -framework Foundation -framework IOBluetooth "$src/native/bluetooth_bridge.m" -o "$helper/bluetooth-bridge"
-    MACOSX_DEPLOYMENT_TARGET=14.0 xcrun swiftc -O "$src/native/mfi_auth.swift" -o "$helper/mfi-auth"
+    xcrun clang -arch "$mac_arch" -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$src/BridgeInfo.plist" \
+        -O2 -fobjc-arc -framework Foundation -framework IOBluetooth "$src/native/bluetooth_bridge.m" -o "$helper/bluetooth-bridge"
+    xcrun swiftc -target "$mac_arch-apple-macosx14.0" -O "$src/native/mfi_auth.swift" -o "$helper/mfi-auth"
     if [[ $bundle_identity != 0 ]]; then
         install -m 644 "$root/asset/mfi/certificate.p7b" "$credentials/"
         install -m 644 "$root/asset/mfi/identity.pk8" "$credentials/"
@@ -144,7 +151,7 @@ PY
 package_backend() {
     local dest="$1/Contents/Helpers/DeviceLocation.app" src="$host/ModernBackend" python
     local cached="$root/Build/Everywhere/Everywhere.app/Contents/Helpers/DeviceLocation.app" fingerprint
-    fingerprint=$(cd "$root" && { uname -m; shasum -a 256 package.sh swift/Host/ModernBackend/{modern_backend.py,portable_location.py,requirements.txt}; } | shasum -a 256 | cut -d' ' -f1)
+    fingerprint=$(cd "$root" && { printf '%s\n' "$mac_arch"; shasum -a 256 package.sh swift/Host/ModernBackend/{modern_backend.py,portable_location.py,requirements.txt}; } | shasum -a 256 | cut -d' ' -f1)
     # 缓存元数据与辅助程序一起签名；显式选择 Python 或签名身份时总是从源码构建。
     if [[ -z ${EVERYWHERE_PORTABLE_PYTHON:-} && "$identity" == - && -d "$cached" ]] &&
        [[ $(/usr/libexec/PlistBuddy -c 'Print :EverywhereBuildInputs' "$cached/Contents/Info.plist" 2>/dev/null) == "$fingerprint" ]] &&
@@ -168,16 +175,27 @@ package_backend() {
     "$dest/Contents/MacOS/DeviceLocation" --check-runtime
 }
 
+# 对照 Mac 工程版本核验导出的两个 Apple 应用，避免只更新展示版本或漏改构建号。
+verify_apple_version() {
+    local plist=$1 key expected actual
+    for key in CFBundleShortVersionString CFBundleVersion; do
+        expected=$(/usr/libexec/PlistBuddy -c "Print :$key" "$host/MacApp/Info.plist")
+        actual=$(/usr/libexec/PlistBuddy -c "Print :$key" "$plist")
+        [[ -n "$actual" && "$actual" == "$expected" ]] || die "导出版本不匹配：$key 应为 $expected，实际为 $actual"
+    done
+}
+
 package_mac() {
     local app="$stage/Everywhere.app" products iap_python
     if [[ $bundle_identity != 0 ]]; then
         [[ -r "$root/asset/mfi/certificate.p7b" && -r "$root/asset/mfi/identity.pk8" ]] || die '缺少 asset/mfi 配件身份。'
     fi
     iap_python=$(build_python iap2)
-    local opts=(--package-path "$root/swift" --scratch-path "$work/mac" --cache-path "$work/cache" --configuration release)
+    local opts=(--package-path "$root/swift" --scratch-path "$work/mac" --cache-path "$work/cache" --configuration release --arch "$mac_arch")
     if [[ ${EVERYWHERE_NESTED_SANDBOX:-0} == 1 ]]; then opts+=(--disable-sandbox); fi
     xcrun swift build "${opts[@]}" --product MacHost
     products=$(xcrun swift build "${opts[@]}" --show-bin-path)
+    [[ ${products##*/} == [Rr]elease ]] || die 'SwiftPM 未生成 Release 目录。'
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$host/MacApp/Info.plist" "$app/Contents/"
     cp "$host/MacApp/VirtualLocation.icns" "$app/Contents/Resources/"
@@ -190,6 +208,14 @@ package_mac() {
     ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/Everywhere-macOS.zip"
     ditto -x -k "$stage/Everywhere-macOS.zip" "$work/mac-verify"
     codesign --verify --deep --strict "$work/mac-verify/Everywhere.app"
+    verify_apple_version "$work/mac-verify/Everywhere.app/Contents/Info.plist"
+    local binary
+    for binary in MacOS/MacHost Helpers/bluetooth-bridge Helpers/mfi-auth \
+        Helpers/AccessoryLocation.app/Contents/MacOS/accessory-location \
+        Helpers/DeviceLocation.app/Contents/MacOS/DeviceLocation; do
+        xcrun lipo "$work/mac-verify/Everywhere.app/Contents/$binary" -verify_arch "$mac_arch"
+    done
+    "$work/mac-verify/Everywhere.app/Contents/Helpers/DeviceLocation.app/Contents/MacOS/DeviceLocation" --check-runtime
     if [[ $bundle_identity != 0 ]]; then "$work/mac-verify/Everywhere.app/Contents/Helpers/mfi-auth" verify-bundle; fi
 }
 
@@ -207,6 +233,7 @@ package_ios() {
     [[ $(/usr/libexec/PlistBuddy -c 'Print :DTPlatformName' "$plist") == iphoneos ]]
     [[ $(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily:0' "$plist") == 1 ]]
     [[ $(/usr/libexec/PlistBuddy -c 'Print :UIDeviceFamily:1' "$plist") == 2 ]]
+    verify_apple_version "$plist"
     mkdir "$work/Payload"
     mv "$app" "$work/Payload/"
     (cd "$work" && /usr/bin/zip -qry "$stage/Everywhere.ipa" Payload)

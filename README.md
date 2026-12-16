@@ -1,6 +1,6 @@
 <h1 align="center">
   <img src="swift/Host/MacApp/VirtualLocation.png" width="112" height="112" alt="Everywhere 应用图标"><br>
-  Everywhere 0.2.4
+  Everywhere 1.0.0
 </h1>
 
 <p align="center">在 macOS、Windows 或 Linux 桌面地图上选点，模拟 iPhone 和 iPad 的位置。</p>
@@ -26,10 +26,12 @@
 
 | 平台 | 从源码构建 | 启动控制台 |
 | --- | --- | --- |
-| macOS（Swift） | 在项目根目录运行 `./package.sh`。[Apple 构建要求](#导出-ipa-和-mac-app) | 运行 `open Build/Everywhere/Everywhere.app` |
-| macOS（Python/Qt） | `./package-python-macos.sh` | 解压 ZIP 并打开 `EverywhereQt.app` |
-| Linux 桌面（Python/Qt） | `./package-python-linux.sh` | 给下载的文件添加执行权限（`chmod +x 文件名`），然后运行 `./文件名` |
-| Windows x64 | 在项目根目录的 PowerShell 运行 `.\package-windows.ps1`。[Windows 构建要求](qt/README.md) | 双击 `Build/Exports/` 中生成的 `.exe` 文件 |
+| macOS（Swift） | `./package.sh --mac-only`。[Apple 构建要求](#导出-ipa-和-mac-app) | 解压 `Everywhere-macOS.zip` 并打开 `Everywhere.app` |
+| Linux 桌面（C++ Qt） | `./package-linux.sh` | 解压便携包运行 `Everywhere/bin/EverywhereQt`，或给 IFW 的 `.run` 添加执行权限并安装 |
+| Windows x64（C++ Qt） | PowerShell 运行 `.\package-windows.ps1` | 解压便携包运行 `Everywhere\bin\EverywhereQt.exe`，或运行 IFW 安装程序 |
+| Android arm64（C++ Qt） | `./setup-android.sh --release` | 安装 `Build/Android/` 中已签名的 APK |
+
+所有打包入口只导出 **Release**。Windows、Linux 默认同时生成便携包与 Qt Installer Framework 离线安装包，可按需[只生成一种](qt/README.md#桌面-release-打包)。开发时可在 Qt Creator 打开 [qt/CMakeLists.txt](qt/CMakeLists.txt)。macOS 只分发 Swift 版。
 
 1. **连接设备**。选择「软件模拟模式」，解锁 iPhone 或 iPad，用 USB 数据线连接电脑，在设备上确认信任，并按提示开启开发者模式。在控制台选中目标设备。
 2. **关闭手机定位**。在目标手机的「设置 → 隐私与安全性 → 定位服务」关闭定位。
@@ -40,13 +42,13 @@
 
 ### GitHub Actions 安装包
 
-在仓库的 **Actions** 页面打开一次成功运行，在 **Artifacts** 下载对应架构的安装包。Swift 工作流生成 `package-mac-x64` 和 `package-mac-arm64`（ZIP），Qt 工作流直接提供 Windows x64 单文件 EXE 和 Linux x64 单文件可执行程序。Android 工作流 `package-apk` 生成 Qt 6.8.3 的 arm64 签名 APK。
+手动运行 **Package Swift** 可生成 macOS x64 和 arm64 的 Swift ZIP。**Package Qt** 可选择 Windows x64、Linux x64 或全部，再选择 `deploy` 便携包、`ifw` 离线安装包或 `all`。**package-apk** 生成 Android arm64 签名 APK。各产物在运行记录的 **Artifacts** 单独下载。
 
-在 **Actions → Release → Run workflow** 选择要发布的分支或标签。工作流构建该提交的五个安装包，从 Qt 代码读取版本并核对 Swift 版本，提取根目录 `CHANGELOG` 中同一版本的更新记录，全部成功后发布 `v<版本号>` 和五个附件。单独测试打包可手动运行 **Package Swift**、**Package Qt** 或 **package-apk**。推送和拉取请求均不会触发打包或发布。
+向 `main` 推送或提交拉取请求，涉及 Qt 桌面构建相关路径时，CI 自动在 Windows 和 Linux 构建 Release，解压便携包、静默安装 IFW 并离屏自检。这些自动检查不带配件身份，不上传产物。正式发布从 **Actions → Release → Run workflow** 选择分支或标签。工作流核对 Swift 与 Qt 版本及 `CHANGELOG` 条目，收齐四个 Qt 桌面文件、两个 Mac ZIP 和一个 Android APK 后发布 `v<版本号>`。
 
 APK 构建使用仓库 Actions secrets `ANDROID_KEYSTORE_BASE64`（既有 Android 发布密钥库的 Base64 编码）和 `ANDROID_KEYSTORE_PASSWORD`（密钥库与私钥使用相同密码）。别名默认 `everywhere`，可通过仓库变量 `ANDROID_KEY_ALIAS` 指定。请使用与既有安装包相同的发布密钥，以便用户覆盖升级。
 
-五个 CI 任务均从 [v0.1.0 的 asset.zip](https://github.com/Lovely-XPP/Everywhere/releases/download/v0.1.0/asset.zip) 提取 `certificate.p7b` 和 `identity.pk8`，校验证书与私钥匹配后随安装包分发。下载者可以从成品中提取这套配件身份。本地打包默认仍使用 `asset/mfi/`。
+手动打包和发布任务从 [v0.1.0 的 asset.zip](https://github.com/Lovely-XPP/Everywhere/releases/download/v0.1.0/asset.zip) 提取 `certificate.p7b` 和 `identity.pk8`，校验证书与私钥匹配后随安装包分发。下载者可以从成品中提取这套配件身份。本地打包默认仍使用 `asset/mfi/`。
 
 ## 检查本机定位来源
 
@@ -64,7 +66,7 @@ APK 构建使用仓库 Actions secrets `ANDROID_KEYSTORE_BASE64`（既有 Androi
 
 启动时选择「蓝牙配件模式」或「软件模拟模式」。软件模拟默认自动列出 USB 和 Wi-Fi 设备，直接点选手机。发布包内置 Python 运行时及开发定位服务，目标 Mac 可在未安装 Xcode 的情况下设点、换点和清除。会话结束后可在右侧栏返回模式选择。Swift 端使用大陆偏移底图时，选择 GCJ-02，地图点击将反算到 WGS 84；原生 WGS 84 底图选择 WGS 84。手工输入、地点簿和发往手机的坐标均为 WGS 84。
 
-**操作指引与抖动**。地图左上角显示半透明的四步操作指引，点击卡片标题可原位收起或展开。地点、图层、设备、会话和发送控件集中在右侧栏；手机窄屏点「设置」从右侧展开。iAP2 发送端每次启动都开启「精度随机抖动」，使用上次保存的正半径，初始为 2 米。手动关闭或将半径设为 0 米，只影响本次运行。设置在下一次发送时生效。
+**操作指引与抖动**。地图铺满工作区，左右两侧是半透明浮窗。点左上角标题可折叠四步操作指引。右侧浮窗集中显示地点、图层、设备、会话和发送控件，点右上角的侧栏图标收起。桌面上拖动浮窗左边缘可调宽，收起后点「控制台」重新打开。手机窄屏点右下角「设置」打开，点窗外可关闭。收起浮窗会保留当前选点和连接。iAP2 发送端的「精度随机抖动」默认关闭，初始半径为 2 米。开关和半径分别保存在本机，重启后恢复上次设置。关闭抖动或设为 0 米时发送原选点。设置在下一次发送时生效。
 
 **发送选点**。Mac、iPhone 和 iPad 每次发送或更换选点时都会显示定位服务操作说明。点击「我已知晓」才会下发本次命令，点击「取消」可返回地图。
 
@@ -103,7 +105,7 @@ Qt 桌面端保留 WGS 84 和 GCJ-02 两项。OpenStreetMap 对两项都按 WGS 
 | `swift/Sources/MacHost/` | Mac 启动入口；`Console/` 管理控制台，`Devices/` 负责设备发现，`Remote/` 处理遥控连接，`Bluetooth/` 包含 BLE 和 iAP2。 |
 | `swift/Host/` | iAP2 客户端、蓝牙桥、软件模拟后端、App 打包和 iOS 签名工具。 |
 | `swift/Apps/`、`swift/Tests/` | iOS 应用与独立诊断工程，以及各模块的测试。 |
-| `qt/` | 三平台 Python/Qt 源码、蓝牙桥与测试。见 [Python/Qt 构建说明](qt/README.md)。 |
+| `qt/` | 桌面与 Android 的 C++ Qt 工程、设备后端接口、蓝牙桥、PySide6 对照版与测试。见 [Qt 构建说明](qt/README.md)。 |
 
 Android 手机作为 iAP2 执行端的实验入口与 arm64 APK 构建方法见 [Android 构建与使用](qt/README.md#android-配件执行端实验)。
 
@@ -118,6 +120,8 @@ Android 手机作为 iAP2 执行端的实验入口与 arm64 APK 构建方法见 
 ```
 
 使用 `./package.sh --mac-only` 或 `./package.sh --ios-only` 可只导出一个平台。单平台构建输出到独立目录。
+
+Mac 默认构建本机架构。指定 `EVERYWHERE_MAC_ARCH=arm64` 或 `EVERYWHERE_MAC_ARCH=x86_64` 可选择目标架构。请同时通过 `EVERYWHERE_IAP2_PYTHON` 和 `EVERYWHERE_PORTABLE_PYTHON` 指定与目标匹配的 Python 环境。构建机还需能运行目标架构的程序，以便解压 ZIP 后验证应用版本、签名、各可执行文件的架构和辅助程序。
 
 默认完整打包从固定目录 `Build/Everywhere/` 获取最新一次成功导出的产物。该目录链接到 `Build/Exports/` 下对应的历史版本，包含 `Everywhere.ipa`（iPhone / iPad 通用）、已签名的 `Everywhere.app`（当前 Mac 架构）和方便传输的 `Everywhere-macOS.zip`。脚本会解压 ZIP 并验证其中的 App 签名。项目的 `asset/ios-signing/` 目录存放一份 P12 证书和对应的描述文件。签名时优先读取环境变量 `EVERYWHERE_IOS_P12_PASSWORD`，其次读取该目录的本机文件 `p12-password`，两者都缺少时在终端提示输入。签名后的安装包为 `Everywhere.ipa`，原始包为 `Everywhere-unsigned.ipa`。签名副本使用描述文件授权的应用标识。缺少证书目录时仍可导出未签名 IPA。
 
@@ -138,7 +142,7 @@ MAC_SIGN_IDENTITY="你的代码签名证书名称" ./package.sh "$HOME/Desktop/E
 | [swift/Package.swift](swift/Package.swift) | 在 Xcode 中打开，选择 MacHost 和 My Mac 运行。命令行也可使用下方 SwiftPM 入口。Mac 最低部署版本为 14。 |
 | [Everywhere 移动端](swift/Apps/Mobile/Mobile.xcodeproj) | iPhone 和 iPad 共用的主应用，包含本机定位、连接与诊断。 |
 | [现代系统辅助进程](swift/Host/ModernBackend/README.md) | 创建项目外的 Python 环境、安装指定版本的依赖、准备开发设备及使用独立 JSONL 调试入口。 |
-| [跨平台 Python/Qt 控制台](qt/README.md) | 桌面设备连接、各平台依赖、构建与测试说明。 |
+| [跨平台 Qt 控制台](qt/README.md) | 桌面设备连接、各平台依赖、构建与测试说明。 |
 
 命令从项目根目录执行。将缓存放在临时目录。MacHost 的启动本身不会发出设点请求。
 

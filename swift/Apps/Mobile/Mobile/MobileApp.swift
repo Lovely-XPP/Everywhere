@@ -37,9 +37,6 @@ private struct MobileView: View {
     @State private var pins = true
     @State private var visibleRegion = MKCoordinateRegion(center: .init(latitude: 31.2304, longitude: 121.4737),
                                                           span: .init(latitudeDelta: 0.2, longitudeDelta: 0.2))
-    @Environment(\.verticalSizeClass) private var verticalSize
-    @Environment(\.horizontalSizeClass) private var horizontalSize
-
     private var placeName: String? {
         if let saved = book.favorites.first(where: { $0.point == draft }) { return saved.name }
         return namedPlace?.point == draft ? namedPlace?.name : nil
@@ -48,34 +45,7 @@ private struct MobileView: View {
     var body: some View {
         NavigationStack {
             GeometryReader { geometry in
-                if geometry.size.width >= 680 && (verticalSize == .compact || horizontalSize == .regular) {
-                    HStack(spacing: 0) {
-                        mapWithGuide
-                        Divider()
-                        controls.frame(width: min(390, geometry.size.width * 0.46))
-                    }
-                } else {
-                    mapWithGuide.overlay(alignment: .bottomTrailing) {
-                        Button { showingSettings = true } label: {
-                            Label("设置", systemImage: "sidebar.right")
-                        }.buttonStyle(.borderedProminent).padding(12)
-                    }
-                    .overlay {
-                        if showingSettings {
-                            ZStack(alignment: .trailing) {
-                                Color.black.opacity(0.25).onTapGesture { showingSettings = false }
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Button("收起设置") { showingSettings = false }.padding(12)
-                                    controls
-                                }
-                                .frame(width: min(390, geometry.size.width * 0.9))
-                                .frame(maxHeight: .infinity)
-                                .background(MapPalette.workspace)
-                                .accessibilityAddTraits(.isModal)
-                            }
-                        }
-                    }
-                }
+                mapWorkspace(size: geometry.size)
             }
             .navigationTitle("Everywhere").navigationBarTitleDisplayMode(.inline)
         }
@@ -151,68 +121,99 @@ private struct MobileView: View {
     }
 
     /// 蓝牙状态通道由主机执行设点，普通 BLE 接收端只管理应用内标记。
-    private var workflowGuide: some View {
+    private func workflowGuide(compact: Bool) -> some View {
         let receiving = model.transport == .bluetooth
         let scope: LocationRecoveryScope = receiving ? (bluetooth.viewingIAP2 ? .device : .bluetoothApp) : (model.target?.recoveryScope ?? .device)
         return LocationWorkflowGuide(recoveryAction: scope.button, deviceLocation: scope == .device,
-            controllerHint: receiving ? "请在发送端选择设备、选点并发送。" : nil)
+            controllerHint: receiving ? "请在发送端选择设备、选点并发送。" : nil, compact: compact)
     }
 
-    /// 横竖屏共用地图左上角的指引卡，收起后原位保留标题。
-    private var mapWithGuide: some View {
-        map.overlay(alignment: .topLeading) {
-            workflowGuide.frame(maxWidth: 240).padding(12)
-        }
+    /// 宽屏保留右侧操作区，窄屏按需唤出。旋转只改变布局，不改变选点或会话。
+    private func mapWorkspace(size: CGSize) -> some View {
+        let wide = size.width >= 680
+        let width = min(390, wide ? size.width * 0.46 : max(0, size.width - 24))
+        let reserved = wide && showingSettings ? width + 12 : 0
+        return map
+            .mapViewport(size: size, reserved: reserved)
+            .overlay(alignment: .topLeading) {
+                workflowGuide(compact: size.height < (wide ? 450 : 620))
+                    .frame(width: min(252, max(0, size.width - 24)))
+                    .frame(maxHeight: max(0, size.height - (wide ? 24 : 108)), alignment: .top)
+                    .padding(12)
+                    .opacity(wide || !showingSettings ? 1 : 0)
+                    .allowsHitTesting(wide || !showingSettings)
+                    .accessibilityHidden(!wide && showingSettings)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if showingSettings {
+                    if !wide {
+                        Color.black.opacity(0.12).onTapGesture { showingSettings = false }
+                            .accessibilityHidden(true)
+                    }
+                    controls
+                        .frame(width: width, height: max(0, size.height - (wide ? 24 : 52)))
+                        .mapGlass()
+                        .padding(12).padding(.bottom, wide ? 0 : 28)
+                        .accessibilityAddTraits(wide ? [] : .isModal)
+                } else {
+                    MapPanelToggle("设置") { showingSettings = true }
+                        .padding(.horizontal, 16).padding(.vertical, 3)
+                        .mapGlass()
+                        .padding(.trailing, 12).padding(.bottom, 40)
+                }
+            }
+            .onChange(of: wide, initial: true) { _, next in showingSettings = next }
     }
 
     private var controls: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Button { showsDiagnostics = true } label: {
-                        Label("诊断", systemImage: "waveform.path.ecg")
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { showsDiagnostics = true } label: {
+                    Label("诊断", systemImage: "waveform.path.ecg")
+                }
+                Spacer()
+                Button { pairing = true } label: {
+                    if model.transport == .bluetooth && bluetooth.isConnected {
+                        Label(bluetooth.viewingIAP2 ? (bluetooth.report?.authenticated == true ? "iAP2 已连接" : "Mac 会话") : "蓝牙已连接", systemImage: "link.circle.fill").labelStyle(.titleAndIcon)
+                    } else {
+                        Label(model.connected ? model.transport.rawValue : "连接设置",
+                          systemImage: model.connected ? "link.circle.fill" : "desktopcomputer")
+                        .labelStyle(.titleAndIcon)
                     }
-                    Spacer()
-                    Button { pairing = true } label: {
-                        if model.transport == .bluetooth && bluetooth.isConnected {
-                            Label(bluetooth.viewingIAP2 ? (bluetooth.report?.authenticated == true ? "iAP2 已连接" : "Mac 会话") : "蓝牙已连接", systemImage: "link.circle.fill").labelStyle(.titleAndIcon)
-                        } else {
-                            Label(model.connected ? model.transport.rawValue : "连接设置",
-                              systemImage: model.connected ? "link.circle.fill" : "desktopcomputer")
-                            .labelStyle(.titleAndIcon)
-                        }
-                    }.accessibilityValue(model.transport == .bluetooth ? bluetooth.connectionLabel : model.linkStatus)
-                }.buttonStyle(.bordered)
-                PlaceMapTools(satellite: $satellite, pins: $pins) { browserTab = $0 }
-                if model.transport == .bluetooth {
-                    bluetoothConnectionLabel
-                    Text(bluetooth.status).font(.caption)
-                    if !bluetooth.viewingIAP2 { DestinationCard(book: book, point: bluetooth.point, name: "蓝牙接收位置") }
-                } else { DestinationCard(book: book, point: draft, name: placeName) }
-                if model.connected {
-                    Label(model.bindingMessage, systemImage: model.target?.available == true ? "iphone.gen3" : "link")
-                        .font(.callout)
-                    if let target = model.target { Text(target.detail).font(.caption).foregroundStyle(.secondary) }
-                }
-                sourcePanel
-                PlaceShortcuts(book: book) { browserTab = $0 }
-                if model.transport != .bluetooth && !model.receipt.isEmpty { Text(model.receipt).font(.footnote).textSelection(.enabled) }
-                if model.transport != .bluetooth {
-                    DisclosureGroup("输入经纬度") {
-                        CoordinateFields(latitude: $latitude, longitude: $longitude)
-                            .padding(.top, 8)
-                        if draft == nil && (!latitude.isEmpty || !longitude.isEmpty) {
-                            Text("请输入有效的 WGS 84 经纬度。").font(.caption)
-                        }
-                    }.font(.subheadline.weight(.semibold))
-                        .padding(14).background(.background, in: RoundedRectangle(cornerRadius: 14))
-                }
-            }.padding(.horizontal, 14).padding(.vertical, 10)
-        }
-        .background(MapPalette.workspace)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+                }.accessibilityValue(model.transport == .bluetooth ? bluetooth.connectionLabel : model.linkStatus)
+                MapPanelToggle("收起设置", compact: true) { showingSettings = false }
+            }
+            .buttonStyle(.bordered)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    PlaceMapTools(satellite: $satellite, pins: $pins) { browserTab = $0 }
+                    if model.transport == .bluetooth {
+                        bluetoothConnectionLabel
+                        Text(bluetooth.status).font(.caption)
+                        if !bluetooth.viewingIAP2 { DestinationCard(book: book, point: bluetooth.point, name: "蓝牙接收位置") }
+                    } else { DestinationCard(book: book, point: draft, name: placeName) }
+                    if model.connected {
+                        Label(model.bindingMessage, systemImage: model.target?.available == true ? "iphone.gen3" : "link")
+                            .font(.callout)
+                        if let target = model.target { Text(target.detail).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    sourcePanel
+                    PlaceShortcuts(book: book) { browserTab = $0 }
+                    if model.transport != .bluetooth && !model.receipt.isEmpty { Text(model.receipt).font(.footnote).textSelection(.enabled) }
+                    if model.transport != .bluetooth {
+                        DisclosureGroup("输入经纬度") {
+                            CoordinateFields(latitude: $latitude, longitude: $longitude)
+                                .padding(.top, 8)
+                            if draft == nil && (!latitude.isEmpty || !longitude.isEmpty) {
+                                Text("请输入有效的 WGS 84 经纬度。").font(.caption)
+                            }
+                        }.font(.subheadline.weight(.semibold))
+                            .padding(14).mapInset()
+                    }
+                }.padding(.horizontal, 14).padding(.bottom, 10)
+            }
             VStack(spacing: 0) {
-                Divider()
                 Group {
                     if model.connected {
                         actionButtons
@@ -228,7 +229,7 @@ private struct MobileView: View {
                         }
                     }
                 }.padding(.horizontal, 14).padding(.vertical, 8)
-            }.background(.regularMaterial)
+            }.mapInset(radius: 16, prominent: true).padding(12)
         }
     }
 
@@ -267,7 +268,7 @@ private struct MobileView: View {
             if let error = sourceProbe.errorMessage { Text(error).font(.footnote).foregroundStyle(.secondary) }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: RoundedRectangle(cornerRadius: 14))
+        .mapInset()
     }
 
     /// 操作栏固定在当前面板底部，回执与目标可用性仍由同一个模型驱动。

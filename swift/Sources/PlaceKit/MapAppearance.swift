@@ -7,6 +7,18 @@ import ScenarioKit
 public enum MapPalette {
     public static let ink = Color(red: 0.09, green: 0.075, blue: 0.23)
     public static let violet = Color(red: 0.32, green: 0.24, blue: 0.74)
+    /// 浮窗中的小字号强调文字在深色外观下使用较亮的紫色。
+    public static let accent: Color = {
+        #if os(macOS)
+        desktopColor(light: 0x5346BF, dark: 0xC5BAFF)
+        #else
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.77, green: 0.73, blue: 1, alpha: 1)
+                : UIColor(red: 0.33, green: 0.27, blue: 0.75, alpha: 1)
+        })
+        #endif
+    }()
     /// 面板底色跟随系统明暗外观，避免地图旁的多层卡片使用同一灰度。
     public static var workspace: Color {
         #if os(macOS)
@@ -30,7 +42,110 @@ public enum MapPalette {
         })
     }
     #endif
+    /// 控件内层的动态颜色，用于替代多层不透明卡片。
+    public static var panel: Color {
+        #if os(macOS)
+        desktopColor(light: 0xFFFFFF, dark: 0x353C56)
+        #else
+        Color(uiColor: .secondarySystemGroupedBackground)
+        #endif
+    }
     public static let waypoint = Color(red: 1, green: 0.59, blue: 0.18)
+}
+
+/// 地图浮窗的统一材质。仅背景参与透明度混合，辅助功能要求降低透明度时使用实色。
+private struct MapGlassSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let dark = scheme == .dark
+        content
+            .clipShape(shape)
+            .contentShape(shape)
+            .background {
+                ZStack {
+                    if reduceTransparency {
+                        shape.fill(MapPalette.workspace)
+                    } else {
+                        shape.fill(.ultraThinMaterial).opacity(0.68)
+                        shape.fill(LinearGradient(
+                            colors: [dark ? Color(red: 0.11, green: 0.13, blue: 0.21).opacity(0.72) : .white.opacity(0.62),
+                                     dark ? Color(red: 0.08, green: 0.10, blue: 0.17).opacity(0.56) : Color(red: 0.93, green: 0.95, blue: 1).opacity(0.44)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+                }
+                .shadow(color: Color(red: 0.05, green: 0.09, blue: 0.21).opacity(dark ? 0.34 : 0.16), radius: 12, y: 5)
+            }
+            .overlay {
+                shape.strokeBorder(contrast == .increased ? Color.primary.opacity(0.38) : Color.white.opacity(dark ? 0.19 : 0.85))
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+public extension View {
+    /// 底图绘制到整个工作区，MapKit 的可用区域避开侧窗。所有尺寸均为逻辑点。
+    /// 较矮的窗口还需为左侧指引留出空间，使居中的地点标记落在两窗之间。
+    func mapViewport(size: CGSize, reserved: CGFloat) -> some View {
+        let available = size.width - reserved
+        let leading = reserved > 0 && size.height < 620 ? max(0, 620 - available) : 0
+        return frame(width: size.width, height: size.height)
+            .padding(.leading, -leading).padding(.trailing, -reserved)
+            .safeAreaInset(edge: .trailing, spacing: 0) {
+                Color.clear.frame(width: reserved).allowsHitTesting(false)
+            }
+            .safeAreaInset(edge: .leading, spacing: 0) {
+                Color.clear.frame(width: leading).allowsHitTesting(false)
+            }
+    }
+
+    /// 地图上的工具窗共享 22 点圆角，内容在浮窗内保持可交互。
+    func mapGlass(radius: CGFloat = 22) -> some View {
+        modifier(MapGlassSurface(radius: radius))
+    }
+
+    /// 浮窗内的分组使用较浅的同色底面，不重复叠加模糊效果。
+    func mapInset(radius: CGFloat = 14, prominent: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background(MapPalette.panel.opacity(prominent ? 0.80 : 0.58), in: shape)
+            .overlay { shape.strokeBorder(.primary.opacity(0.075)).allowsHitTesting(false) }
+    }
+}
+
+/// 收起或展开右侧浮窗的入口，标签使用系统控件语义。
+public struct MapPanelToggle: View {
+    let title: String
+    let compact: Bool
+    let action: () -> Void
+
+    public init(_ title: String, compact: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.compact = compact
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: "sidebar.right").font(.system(size: 17, weight: .medium))
+                if !compact { Text(title).font(.callout.weight(.semibold)) }
+            }
+            #if os(macOS)
+            .frame(minWidth: 32, minHeight: 32)
+            #else
+            .frame(minWidth: 44, minHeight: 44)
+            #endif
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(compact ? Color.secondary : MapPalette.accent)
+        .accessibilityLabel(title)
+        .help(title)
+    }
 }
 
 /// 目的地卡片右侧的测绘刻度插画。按容器比例绘制，不参与点击和辅助功能焦点。
@@ -76,7 +191,7 @@ public struct DestinationCard: View {
                 Spacer()
                 if point != nil {
                     SavePlaceButton(book: book, point: point, suggestion: name)
-                        .font(.caption.weight(.semibold)).buttonStyle(.bordered).tint(.white)
+                        .buttonStyle(SaveStyle())
                 }
             }
             Text(name ?? (point == nil ? "选择目的地" : "地图选点"))
@@ -102,11 +217,21 @@ public struct DestinationCard: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
+
+    /// 收藏按钮始终放在紫色底面上，使用固定的明暗对比。
+    private struct SaveStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.font(.callout.weight(.semibold))
+                .foregroundStyle(MapPalette.ink)
+                .padding(.horizontal, 10).frame(minHeight: 32)
+                .background(.white.opacity(configuration.isPressed ? 0.75 : 0.93),
+                            in: RoundedRectangle(cornerRadius: 9))
+        }
+    }
 }
 
 /// 自适应明暗外观的设置分组卡片。标题与内容保持各自的辅助功能语义。
 public struct MapPanelStyle: GroupBoxStyle {
-    @Environment(\.colorScheme) private var scheme
     public init() {}
 
     public func makeBody(configuration: Configuration) -> some View {
@@ -115,12 +240,7 @@ public struct MapPanelStyle: GroupBoxStyle {
             configuration.content
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        #if os(macOS)
-        .background(MapPalette.desktopSurface, in: RoundedRectangle(cornerRadius: 15))
-        #else
-        .background(scheme == .dark ? Color(white: 0.145) : .white, in: RoundedRectangle(cornerRadius: 15))
-        #endif
-        .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.primary.opacity(0.065)) }
+        .mapInset()
     }
 }
 
@@ -158,7 +278,7 @@ public struct PlaceShortcuts: View {
 
     public var body: some View {
         HStack(spacing: 9) {
-            shortcut("收藏", detail: "\(book.favorites.count) 个地点", image: "bookmark.fill", color: .indigo, tab: .favorites)
+            shortcut("收藏", detail: "\(book.favorites.count) 个地点", image: "bookmark.fill", color: MapPalette.accent, tab: .favorites)
             shortcut("最近使用", detail: book.recent.first?.name ?? "暂无记录", image: "clock.arrow.circlepath", color: .orange, tab: .recent)
         }
     }
@@ -175,11 +295,7 @@ public struct PlaceShortcuts: View {
                 Spacer(minLength: 0)
             }
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-            #if os(macOS)
-            .background(MapPalette.desktopSurface, in: RoundedRectangle(cornerRadius: 13))
-            #else
-            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 13))
-            #endif
+            .mapInset(radius: 13)
         }.buttonStyle(.plain)
     }
 }
@@ -207,7 +323,7 @@ public struct MapTabs<Item: Hashable>: View {
                     Label(title(item), systemImage: icon(item))
                         .font(.subheadline.weight(active ? .semibold : .regular))
                         .frame(maxWidth: .infinity).padding(.vertical, 9)
-                        .foregroundStyle(active ? Color.primary : .secondary)
+                        .foregroundStyle(active ? MapPalette.accent : .secondary)
                         .background {
                             if active {
                                 #if os(macOS)

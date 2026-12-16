@@ -1,54 +1,52 @@
 name: Package Qt
 
 on:
+  push:
+    branches: [main]
+    paths: ['qt/**', 'package-linux.sh', 'package-windows.ps1', 'swift/Host/**', '.github/**']
+  pull_request:
+    paths: ['qt/**', 'package-linux.sh', 'package-windows.ps1', 'swift/Host/**', '.github/**']
   workflow_call:
+    inputs:
+      target:
+        type: string
+        default: all
+      format:
+        type: string
+        default: all
+      upload:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       target:
         description: Platform to package
         type: choice
         default: all
-        options:
-          - all
-          - linux-x64
-          - windows-x64
+        options: [all, linux-x64, windows-x64]
+      format:
+        description: Release package format
+        type: choice
+        default: all
+        options: [all, deploy, ifw]
 
 permissions:
   contents: read
 
-env:
-  EVERYWHERE_BUNDLE_MFI_IDENTITY: '1'
-  QT_QPA_PLATFORM: offscreen
-
 jobs:
-  package-linux-x64:
-    if: inputs.target != 'windows-x64'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
-          architecture: x64
-      - name: Install Qt and device runtime libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils dbus-daemon libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libusb-1.0-0
-      - uses: ./.github/actions/prepare-mfi
-      - name: Package Qt for Linux x64
-        run: |
-          test "$(uname -m)" = x86_64
-          ./package-python-linux.sh --output-dir Build/Exports
-      - uses: actions/upload-artifact@v7
-        with:
-          path: Build/Exports/Everywhere-*-linux-x64
-          if-no-files-found: error
-          archive: false
-
-  package-windows-x64:
-    if: inputs.target != 'linux-x64'
-    runs-on: windows-2022
-    timeout-minutes: 60
+  desktop:
+    name: Release ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.target == 'windows-x64' && '["windows-x64"]' || inputs.target == 'linux-x64' && '["linux-x64"]' || '["linux-x64","windows-x64"]') }}
+    runs-on: ${{ matrix.target == 'windows-x64' && 'windows-2022' || 'ubuntu-24.04' }}
+    timeout-minutes: 75
+    env:
+      PACKAGE_FORMAT: ${{ inputs.format || 'all' }}
+      EVERYWHERE_BUNDLE_MFI_IDENTITY: ${{ (inputs.upload || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -56,14 +54,34 @@ jobs:
         with:
           python-version: '3.13'
           architecture: x64
+      - name: Check package layouts and release manifest
+        run: python -B -m unittest qt.tests.test_packaging qt.tests.test_android_toolchain -v
+      - uses: ./.github/actions/prepare-qt
+        with:
+          ifw: ${{ inputs.format != 'deploy' && 'true' || 'false' }}
       - uses: ./.github/actions/prepare-mfi
-      - name: Package Qt for Windows x64
+        if: env.EVERYWHERE_BUNDLE_MFI_IDENTITY == '1'
+      - name: Build, deploy and verify Windows Release
+        if: runner.os == 'Windows'
         shell: pwsh
         env:
           EVERYWHERE_QT_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: .\package-windows.ps1
+        run: .\package-windows.ps1 -Format $env:PACKAGE_FORMAT
+      - name: Build, deploy and verify Linux Release
+        if: runner.os == 'Linux'
+        env:
+          EVERYWHERE_QT_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: ./package-linux.sh --format "$PACKAGE_FORMAT"
+      # 推送和 PR 只用无配件身份的产物做安装检查，不上传文件。
       - uses: actions/upload-artifact@v7
+        if: env.EVERYWHERE_BUNDLE_MFI_IDENTITY == '1' && env.PACKAGE_FORMAT != 'ifw'
         with:
-          path: Build/Exports/Everywhere-*-windows-x64.exe
-          if-no-files-found: error
+          path: Build/Exports/Everywhere-*-${{ matrix.target }}-deploy.*
           archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: env.EVERYWHERE_BUNDLE_MFI_IDENTITY == '1' && env.PACKAGE_FORMAT != 'deploy'
+        with:
+          path: Build/Exports/Everywhere-*-${{ matrix.target }}-ifw.*
+          archive: false
+          if-no-files-found: error

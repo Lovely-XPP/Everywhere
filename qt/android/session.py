@@ -110,7 +110,7 @@ async def run_session(device, address, emit, read_update):
         emit(event="rfcomm_connected")
         await BluetoothStream.detect(stream)
         args = SimpleNamespace(command="connect", until_stopped=True, stdin_updates=True,
-                               transport="bluetooth", interval=1.0, jitter=True, jitter_radius=2.0)
+                               transport="bluetooth", interval=1.0, jitter=False, jitter_radius=2.0)
         await exchange(args, 0, Delivery(), link, auth, local, emit, lambda: True, read_update)
     finally:
         await link.close()

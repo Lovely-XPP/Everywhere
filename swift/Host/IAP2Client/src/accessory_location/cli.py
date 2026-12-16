@@ -232,14 +232,14 @@ def main():
         lifetime = command.add_mutually_exclusive_group()
         lifetime.add_argument("--duration", type=float, default=20 if name == "probe" else 60)
         if name == "connect":
-            command.set_defaults(until_stopped=True, stdin_updates=True, interval=1, jitter=True, jitter_radius=2.0)
+            command.set_defaults(until_stopped=True, stdin_updates=True, interval=1, jitter=False, jitter_radius=2.0)
         if name == "send":
             lifetime.add_argument("--until-stopped", action="store_true", help="Keep the sending session open until stopped or disconnected")
             command.add_argument("--stdin-updates", action="store_true", help="Read coordinate updates as JSON lines from the host pipe")
             command.add_argument("--latitude", type=float, required=True)
             command.add_argument("--longitude", type=float, required=True)
             command.add_argument("--interval", type=float, default=1)
-            command.add_argument("--jitter", action=argparse.BooleanOptionalAction, default=True)
+            command.add_argument("--jitter", action=argparse.BooleanOptionalAction, default=False)
             command.add_argument("--jitter-radius", type=float, default=2.0, help="Sampling radius in metres (default 2)")
 
     args = parser.parse_args()

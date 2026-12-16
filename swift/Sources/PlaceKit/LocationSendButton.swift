@@ -45,52 +45,77 @@ public struct LocationWorkflowGuide: View {
     private let recoveryAction: String
     private let deviceLocation: Bool
     private let controllerHint: String?
-    @State private var expanded = true
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
+    private let compact: Bool
+    @State private var expanded: Bool
     /// recoveryAction 与当前模式的恢复按钮一致，controllerHint 供只读接收端说明执行位置。
-    public init(recoveryAction: String, deviceLocation: Bool = true, controllerHint: String? = nil) {
+    /// compact 表示可用高度不足，进入紧凑布局时先收起步骤，仍允许用户手动展开。
+    public init(recoveryAction: String, deviceLocation: Bool = true, controllerHint: String? = nil,
+                compact: Bool = false) {
         self.recoveryAction = recoveryAction
         self.deviceLocation = deviceLocation
         self.controllerHint = controllerHint
+        self.compact = compact
+        _expanded = State(initialValue: !compact)
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 12) {
             Button { expanded.toggle() } label: {
-                HStack {
-                    Text("定位操作指引").font(.headline)
-                    Spacer()
+                HStack(spacing: 9) {
+                    Image(systemName: "map").foregroundStyle(MapPalette.accent).frame(width: 19)
+                    Text("定位操作指引").font(.system(.headline, design: .rounded, weight: .semibold))
+                    Spacer(minLength: 2)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption).foregroundStyle(.secondary)
-                }.contentShape(Rectangle())
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 30)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? "已展开" : "已收起")
             if expanded {
-                if let controllerHint { Text(controllerHint).font(.caption).foregroundStyle(.secondary) }
-                row("iphone", "第 1 步  选择 / 连接设备")
-                row("location.slash", deviceLocation ? "第 2 步  关闭手机定位" : "第 2 步  无需关闭手机定位")
-                row("map", "第 3 步  选择需要定位的地点")
-                row("location.fill", deviceLocation ? "第 4 步  发送位置后，重新打开手机定位" : "第 4 步  发送位置")
-                Divider()
-                row("arrow.uturn.backward", (deviceLocation ? "恢复定位" : "清除位置") + "  ·  点击「" + recoveryAction + "」")
+                ViewThatFits(in: .vertical) {
+                    steps.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { steps }
+                }
             }
         }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-            if reduceTransparency { shape.fill(.background) }
-            else { shape.fill(.regularMaterial) }
-        }
-        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.14)) }
-        .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+        .padding(.horizontal, 16)
+        .padding(.top, expanded ? 12 : 9)
+        .padding(.bottom, expanded ? 16 : 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .mapGlass()
+        .onChange(of: compact) { _, next in expanded = !next }
     }
 
-    private func row(_ icon: String, _ title: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: icon).frame(width: 19).foregroundStyle(.indigo).accessibilityHidden(true)
-            Text(title)
-        }.font(.callout)
+    private var steps: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let controllerHint { Text(controllerHint).font(.caption).foregroundStyle(.secondary) }
+            step(1, "选择 / 连接设备")
+            step(2, deviceLocation ? "关闭手机定位" : "无需关闭手机定位")
+            step(3, "选择需要定位的地点")
+            step(4, deviceLocation ? "发送位置后，重新打开手机定位" : "发送位置")
+            Divider()
+            HStack(spacing: 9) {
+                Image(systemName: "arrow.counterclockwise").foregroundStyle(MapPalette.accent)
+                    .frame(width: 22, height: 22).accessibilityHidden(true)
+                Text((deviceLocation ? "恢复定位" : "清除位置") + " · 点击「" + recoveryAction + "」")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func step(_ number: Int, _ title: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Text("\(number)").font(.system(.callout, design: .rounded, weight: .bold))
+                .foregroundStyle(MapPalette.accent)
+                .frame(minWidth: 22, minHeight: 22)
+                .background(MapPalette.accent.opacity(0.10), in: Circle())
+            Text(title).font(.body.weight(.medium))
+                .frame(minHeight: 22, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("第 \(number) 步  \(title)")
     }
 }

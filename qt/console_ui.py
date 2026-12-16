@@ -110,14 +110,14 @@ class LocationGuide(W.QFrame):
 
 
 class JitterSettings(W.QWidget):
-    """桌面和 Android 的 iAP2 发送设置。半径单位为米，修改后下次发送采用。"""
+    """桌面和 Android 分别保存抖动开关及米制半径，默认关闭，下次发送时采用。"""
     def __init__(self, settings):
         super().__init__()
         box=column(self,0,10)
         self.toggle=Switch('精度随机抖动')
         self.toggle.setMinimumHeight(24)
         self.toggle.setMinimumWidth(self.toggle.fontMetrics().horizontalAdvance(self.toggle.text())+44)
-        self.toggle.setChecked(True)  # 本次运行默认开启，不读取旧版本保存的关闭状态。
+        self.toggle.setChecked(settings.value('iap2/jitterEnabled',False,type=bool))
         self.radius=W.QDoubleSpinBox()
         self.radius.setDecimals(2)
         self.radius.setRange(0,20_015_114)
@@ -125,10 +125,11 @@ class JitterSettings(W.QWidget):
         self.radius.setSuffix(' m')
         self.radius.setAccessibleName('随机抖动半径（米）')
         radius=settings.value('iap2/jitterRadiusMeters',2.0,type=float)
-        self.radius.setValue(radius if 0 < radius <= self.radius.maximum() else 2.0)
+        self.radius.setValue(radius if 0 <= radius <= self.radius.maximum() else 2.0)
         self.radius.setEnabled(self.toggle.isChecked())
         self.toggle.toggled.connect(self.radius.setEnabled)
-        self.radius.valueChanged.connect(lambda v:settings.setValue('iap2/jitterRadiusMeters',v) if v > 0 else None)
+        self.toggle.toggled.connect(lambda on:settings.setValue('iap2/jitterEnabled',on))
+        self.radius.valueChanged.connect(lambda v:settings.setValue('iap2/jitterRadiusMeters',v))
         box.addWidget(self.toggle)
         row=W.QHBoxLayout()
         box.addLayout(row)

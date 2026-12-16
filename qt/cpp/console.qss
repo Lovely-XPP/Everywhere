@@ -1,0 +1,89 @@
+QWidget { color:@ink; font-size:13px; }
+QLabel { background:transparent; }
+QWidget#chooser {background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 @wash,stop:1 @workspace);}
+QFrame#inspector, QFrame#mapGuide {background:transparent;border:none;}
+QFrame#inspector QFrame#panel {background:@glassCard;border:1px solid @glassLine;border-radius:14px;}
+QFrame#inspector QFrame#footer {background:@glassBar;border:1px solid @glassLine;border-radius:16px;}
+QPushButton#panelToggle {background:transparent;color:@accent;border:1px solid transparent;border-radius:10px;font-weight:600;}
+QPushButton#panelToggle:hover,QPushButton#panelToggle:pressed {background:@glassTrack;}
+QPushButton#panelToggle:focus {border-color:@accent;}
+QScrollArea, QWidget#page, QWidget#qt_scrollarea_viewport {background:transparent;border:0;}
+QFrame#panel,QFrame#footer {background:@surface;border:1px solid @border;border-radius:15px;}
+QLabel#chooserTitle {font-size:32px;font-weight:600;}
+QLabel#modeTitle,QLabel#destinationTitle {font-size:21px;font-weight:700;}
+QLabel#modeDetail,QLabel#muted {color:@muted;}
+QLabel#caption {font-size:11px;color:@muted;}
+QLabel#heading {font-size:19px;font-weight:600;}
+QToolButton#guideHeading {background:transparent;border:1px solid transparent;border-radius:8px;}
+QToolButton#guideHeading:hover {background:@glassTrack;}
+QToolButton#guideHeading:focus {border-color:@accent;}
+QLabel#guideTitle {font-size:15px;font-weight:600;}
+QLabel#guideIndex {background:@glassTrack;color:@accent;border-radius:11px;font-size:12px;font-weight:700;}
+QLabel#guideStep {font-size:13px;font-weight:500;}
+QLabel#recovery {font-size:12px;color:@muted;}
+QFrame#mapGuide QFrame#separator {background:@glassLine;}
+QLabel#panelTitle {font-size:14px;font-weight:600;}
+QWidget#destination QLabel {color:white;}
+QFrame#waypoint {background:#ff962e;border-radius:3px;}
+QPushButton#save {background:#f4f3ff;color:#302753;border:0;font-weight:600;min-height:20px;}
+QPushButton#save:hover,QPushButton#save:focus {background:#dfdbff;}
+QPushButton#shortcut {background:@glassCard;border:1px solid @glassLine;border-radius:13px;}
+QPushButton#shortcut:hover,QPushButton#shortcut:focus {background:@glassBar;border-color:@accent;}
+QFrame#favoriteBadge {background:rgba(118,101,211,32);border-radius:9px;}
+QFrame#recentBadge {background:rgba(239,139,39,32);border-radius:9px;}
+QPushButton,QLineEdit,QPlainTextEdit,QListWidget {background:@inset;border:1px solid @border;border-radius:9px;padding:6px 9px;}
+QPushButton:hover,QPushButton:focus,QLineEdit:focus {border-color:#8174cd;}
+QPushButton:pressed {background:@track;}
+QPushButton#bluetoothCard,QPushButton#softwareCard {background:@surface;border-radius:20px;padding:0;}
+QPushButton#bluetoothCard {border:1px solid #8984bc;} QPushButton#softwareCard {border:1px solid #79a8a9;}
+QPushButton#bluetoothCard:hover,QPushButton#bluetoothCard:focus {border:2px solid #7364cb;}
+QPushButton#softwareCard:hover,QPushButton#softwareCard:focus {border:2px solid #359695;}
+QPushButton#deviceCard {background:@glassCard;border:1px solid #9288cc;border-radius:12px;text-align:left;padding:0;}
+QPushButton#disclosure,QPushButton#searchPill {text-align:left;}
+QPushButton#searchPill {background:transparent;border:0;color:@muted;font-weight:600;}
+QPushButton#searchPill:focus {background:@inset;}
+QListWidget::item {padding:8px;border-radius:7px;}
+QListWidget::item:selected {background:#6355b9;color:white;}
+QListWidget#softwareDevices {background:transparent;border:0;padding:0;}
+QFrame#segments {background:@glassTrack;border-radius:12px;}
+QTabBar::tab {background:transparent;color:@muted;border:1px solid transparent;border-radius:9px;padding:0px 2px;}
+QTabBar::tab:hover {background:@glassCard;}
+QTabBar::tab:selected {background:@surface;color:@accent;font-weight:600;}
+QTabBar::tab:focus {border:1px solid #8174cd;}
+QPushButton#primary,QPushButton#secondary {font-weight:600;border-radius:13px;min-height:23px;padding:7px;}
+QPushButton#primary:enabled:hover {background:#5040b8;}
+QPushButton#primary:enabled:pressed {background:#403098;}
+QPushButton#primary {background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #523dbd,stop:1 #6648c2);color:white;}
+QPushButton:disabled,QPushButton#primary:disabled,QPushButton#secondary:disabled {color:@muted;background:@track;border-color:@track;}
+QFrame#mapTools {background:@glassBar;border:1px solid @glassLine;border-radius:20px;}
+QFrame#mapTools QLineEdit,QPushButton#mapIcon {background:transparent;border:0;}
+QFrame#mapTools QLineEdit:focus,QPushButton#mapIcon:focus {background:@inset;border-radius:12px;}
+QFrame#separator {background:@border;}
+Dropdown {combobox-popup:0;background:transparent;border:0;padding:0;}
+QFrame#dropdownPopup {background:transparent;border:0;}
+QListView#dropdownOptions {background:@surface;border:1px solid @border;border-radius:9px;padding:3px;outline:0;}
+Dropdown::drop-down {border:none;width:0;} Dropdown::down-arrow {image:none;}
+QAbstractItemView {background:@surface;color:@ink;selection-background-color:#6355b9;selection-color:white;}
+QWidget#modalBackdrop {background:rgba(18,17,38,83);}
+QDialog#consoleDialog,QFileDialog {background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 @wash,stop:.55 @workspace,stop:1 @workspace);}
+QLabel#dialogTitle {font-size:21px;font-weight:650;}
+QFrame#dialogPanel {background:@surface;border:1px solid @border;border-radius:14px;}
+QLabel#dialogMessage {font-size:14px;font-weight:500;}
+QLineEdit#dialogField {min-height:22px;border-radius:8px;}
+QPushButton#dialogPrimary,QPushButton#dialogCancel,QPushButton#dialogDestructive {min-height:20px;min-width:56px;padding:6px 14px;font-weight:600;border-radius:9px;}
+QPushButton#dialogPrimary {background:#6551bd;border:1px solid #6655b5;color:white;}
+QPushButton#dialogPrimary:hover {background:#5947af;}
+QPushButton#dialogPrimary:disabled {background:@track;border-color:@border;color:@muted;}
+QPushButton#dialogDestructive {background:#a13b4c;color:white;border:1px solid #aa4252;}
+QPushButton#dialogDestructive:hover {background:#8e3040;}
+QPushButton#dialogCancel:focus,QPushButton#dialogPrimary:focus,QPushButton#dialogDestructive:focus {border:2px solid #9584df;padding:5px 13px;}
+QPushButton#dialogQuiet {color:@muted;background:transparent;border:0;}
+QPushButton#dialogQuiet:hover,QPushButton#dialogQuiet:focus {background:@inset;}
+QFileDialog QComboBox {background:@inset;border:1px solid @border;border-radius:8px;padding:5px 8px;}
+QFileDialog QTreeView,QFileDialog QListView {background:@surface;border:1px solid @border;border-radius:9px;padding:4px;}
+QFileDialog QHeaderView::section {background:@inset;color:@muted;padding:5px;border:0;}
+QFileDialog QToolButton {border:1px solid transparent;border-radius:7px;padding:4px;}
+QFileDialog QToolButton:hover {background:@inset;border-color:@border;}
+QCheckBox {spacing:8px;}
+QScrollBar:vertical {background:transparent;width:7px;} QScrollBar::handle:vertical {background:@border;min-height:22px;border-radius:3px;}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}

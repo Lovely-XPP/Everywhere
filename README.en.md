@@ -1,6 +1,6 @@
 <h1 align="center">
   <img src="swift/Host/MacApp/VirtualLocation.png" width="112" height="112" alt="Everywhere app icon"><br>
-  Everywhere 0.2.4
+  Everywhere 1.0.0
 </h1>
 
 <p align="center">Pick a point on your macOS, Windows, or Linux desktop to simulate an iPhone or iPad’s location.</p>
@@ -26,10 +26,12 @@
 
 | Platform | Build from the repository root | Open the console |
 | --- | --- | --- |
-| macOS (Swift) | Run `./package.sh`. [Apple build requirements](#export-the-ipa-and-mac-app) | Run `open Build/Everywhere/Everywhere.app`. |
-| macOS (Python/Qt) | `./package-python-macos.sh` | Extract the ZIP and open `EverywhereQt.app`. |
-| Linux desktop (Python/Qt) | `./package-python-linux.sh` | Make the downloaded file executable with `chmod +x <filename>`, then run `./<filename>`. |
-| Windows x64 | Run `.\package-windows.ps1` in PowerShell. [Windows build requirements (Chinese)](qt/README.md) | Double-click the standalone `.exe` in `Build/Exports/`. |
+| macOS (Swift) | Run `./package.sh --mac-only`. [Apple build requirements](#export-the-ipa-and-mac-app) | Extract `Everywhere-macOS.zip` and open `Everywhere.app`. |
+| Linux desktop (C++ Qt) | Run `./package-linux.sh`. | Extract the portable archive and run `Everywhere/bin/EverywhereQt`, or make the IFW `.run` file executable and run it. |
+| Windows x64 (C++ Qt) | Run `.\package-windows.ps1` in PowerShell. | Extract the portable ZIP and run `Everywhere\bin\EverywhereQt.exe`, or run the IFW installer. |
+| Android arm64 (C++ Qt) | Run `./setup-android.sh --release`. | Install the signed APK in `Build/Android/`. |
+
+All packaging scripts produce **Release** builds. Windows and Linux generate both a portable archive and a Qt Installer Framework offline installer by default. You can [choose a single format](qt/README.md#桌面-release-打包). For development, open [qt/CMakeLists.txt](qt/CMakeLists.txt) in Qt Creator. macOS ships only the Swift app.
 
 1. **Connect your device.** Choose **Software simulation**, unlock the iPhone or iPad, and connect it to the computer with a USB data cable. Confirm trust, enable Developer Mode if prompted, and select the device in the console.
 2. **Turn off Location Services** on the target phone under Settings → Privacy & Security.
@@ -40,13 +42,13 @@
 
 ### GitHub Actions packages
 
-Open a successful run under **Actions** and download the package for your architecture from **Artifacts**. The Swift workflow produces `package-mac-x64` and `package-mac-arm64` (ZIP). The Qt workflow provides one downloadable executable per platform for Linux x64 and Windows x64. The `package-apk` workflow produces a signed Qt 6.8.3 arm64 Android APK.
+Run **Package Swift** for macOS x64 and arm64 ZIPs. **Package Qt** lets you choose Windows x64, Linux x64 or both and select `deploy` for portable archives, `ifw` for offline installers or `all` for both formats. **package-apk** builds a signed Android arm64 APK. Download individual files from **Artifacts** on the workflow run.
 
-Choose the branch or tag under **Actions → Release → Run workflow**. The workflow builds all five packages for that commit, reads the Qt version, checks it against the Swift app, and extracts the matching section from the root `CHANGELOG`. Once all packages succeed, it publishes `v<version>` with five downloadable assets. To build without publishing, manually run **Package Swift**, **Package Qt** or **package-apk**. Pushes and pull requests do not start builds or releases.
+For relevant desktop changes on pull requests and pushes to `main`, CI builds Windows and Linux Release packages, extracts the portable archives, installs the IFW packages and runs offscreen checks. Automatic checks omit the accessory identity and upload no artifacts. To publish, select a branch or tag under **Actions → Release → Run workflow**. The workflow checks the Swift and Qt versions and the matching `CHANGELOG` section. It publishes `v<version>` once all seven files are present, including four Qt desktop packages, two Mac ZIPs and one Android APK.
 
 Set the repository Actions secrets `ANDROID_KEYSTORE_BASE64` (Base64-encoded Android release keystore) and `ANDROID_KEYSTORE_PASSWORD` (shared store and key password). The default key alias is `everywhere`. Set the repository variable `ANDROID_KEY_ALIAS` to select another alias. Reuse the existing release key so users can update an installed APK.
 
-All five jobs extract `certificate.p7b` and `identity.pk8` from the [v0.1.0 release asset](https://github.com/Lovely-XPP/Everywhere/releases/download/v0.1.0/asset.zip), verify that the pair matches, and bundle both files. Anyone with the package can extract the accessory identity. Local builds use `asset/mfi/` by default.
+Manual packaging and release jobs extract `certificate.p7b` and `identity.pk8` from the [v0.1.0 release asset](https://github.com/Lovely-XPP/Everywhere/releases/download/v0.1.0/asset.zip), verify that the pair matches, and bundle both files. Anyone with the package can extract the accessory identity. Local builds use `asset/mfi/` by default.
 
 ## Check the device’s location source
 
@@ -66,7 +68,7 @@ At startup, choose **Bluetooth accessory** or **Software simulation**. Software 
 
 In the Swift apps, choose **GCJ-02** for a mainland China basemap that uses that coordinate system. Everywhere converts map selections back to WGS 84. Choose **WGS 84** for a native WGS 84 basemap. Manual entries, saved places, and coordinates sent to the device use WGS 84.
 
-A translucent guide sits in the upper-left corner of the map. Select its heading to collapse or expand the steps. Place, layer, device, session and send controls share the right sidebar. On narrow screens, tap Settings to open it from the right. iAP2 senders start with jitter enabled on every launch, using the last positive radius or 2 metres by default. Turning jitter off or entering zero applies only to the current run. Changes take effect the next time you send a point.
+The map fills the workspace behind two translucent panels. Select the upper-left heading to collapse or expand the four steps. The right panel holds place, layer, device, session and send controls. Use its sidebar icon to collapse the panel without losing your draft or connection. On desktop, drag its left edge to resize it and select Console to reopen it. On narrow screens, tap Settings at the bottom right to open the panel and tap outside to dismiss it. On iAP2 senders, jitter is off by default with an initial radius of 2 metres. The app saves the switch and radius separately on this device and restores both on launch. Turning jitter off or entering zero sends the exact point. Changes take effect the next time you send a point.
 
 **Send a point.** On Mac, iPhone, and iPad, sending a new or replacement point opens the Location Services instructions. Tap **I understand** (我已知晓) to send the command or **Cancel** to return to the map.
 
@@ -114,7 +116,7 @@ In the Swift apps, if map landmarks appear offset from known WGS 84 coordinates,
 | `swift/Sources/MacHost/` | Mac entry point. `Console/` manages the UI, `Devices/` discovers devices, `Remote/` handles remote connections, and `Bluetooth/` contains BLE and iAP2 support. |
 | `swift/Host/` | iAP2 client, Bluetooth bridge, software simulation backend, packaging and iOS signing tools. |
 | `swift/Apps/`, `swift/Tests/` | iOS apps, standalone diagnostics project, and module tests. |
-| `qt/` | Qt console, native Bluetooth bridges, and tests. See the [Python/Qt build guide (Chinese)](qt/README.md). |
+| `qt/` | C++ Qt console for desktop and Android, device service, Bluetooth bridges, PySide6 reference UI, and tests. See the [Qt build guide (Chinese)](qt/README.md). |
 
 ## Export the IPA and Mac app
 
@@ -129,6 +131,8 @@ Run from the repository root:
 Use `./package.sh --mac-only` or `./package.sh --ios-only` for a single platform. Each single-platform build uses a separate output directory. For a full build, `Build/Everywhere/` links to the most recent successful export under `Build/Exports/`. It contains `Everywhere.ipa` for iPhone and iPad, a signed `Everywhere.app` for the build Mac’s architecture, and `Everywhere-macOS.zip`. The script extracts the ZIP and verifies the enclosed app’s signature.
 
 For iOS distribution, place a P12 certificate and matching provisioning profile in `asset/ios-signing/`. The script reads `EVERYWHERE_IOS_P12_PASSWORD`, then the local `p12-password` file, and otherwise prompts in the terminal. The signed `Everywhere.ipa` uses the app identifier authorized by the profile. The original is `Everywhere-unsigned.ipa`. An unsigned IPA can also be exported when the signing directory is absent.
+
+Mac builds default to the host architecture. To target a different architecture, set `EVERYWHERE_MAC_ARCH` to `arm64` or `x86_64` and point `EVERYWHERE_IAP2_PYTHON` and `EVERYWHERE_PORTABLE_PYTHON` at matching Python environments. The host must be able to run the target binaries. Packaging extracts the ZIP and checks the app version, signature, executable architectures and helper runtime.
 
 The Mac app uses ad hoc signing by default. To use an existing self-signed code-signing identity, supply its Keychain name or fingerprint. The optional path sets the parent export directory.
 
@@ -147,7 +151,7 @@ If a build already running in a sandbox reports `sandbox_apply: Operation not pe
 | [Swift package](swift/Package.swift) | Open in Xcode, choose `MacHost` and **My Mac**, or use SwiftPM below. The minimum macOS deployment target is 14. |
 | [Everywhere mobile app](swift/Apps/Mobile/Mobile.xcodeproj) | The iPhone and iPad app for local location monitoring, host connections, and diagnostics. Installing on a physical device requires matching signing and provisioning. |
 | [Modern backend](swift/Host/ModernBackend/README.md) | Set up an external Python environment, install pinned dependencies, prepare a developer device, or debug through the standalone JSONL interface. |
-| [Cross-platform Python/Qt console](qt/README.md) | Desktop connections, platform-specific dependencies, builds, and tests (in Chinese). |
+| [Cross-platform Qt console](qt/README.md) | Desktop connections, platform-specific dependencies, builds, and tests (in Chinese). |
 
 Run these commands from the repository root to keep build caches in a temporary directory. Starting `MacHost` leaves the device location untouched until you send a point.
 

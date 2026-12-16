@@ -1,6 +1,6 @@
 import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 
-// python-for-android 在运行时生成 Gradle 工程。依赖解析前只替换 Maven Central 的端点。
+// androiddeployqt 生成 Gradle 工程。依赖解析前只替换 Maven Central 的端点。
 def useCentralMirror = { repositories ->
     repositories.withType(MavenArtifactRepository).all { repo ->
         if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path in ['/maven2', '/maven2/']) {

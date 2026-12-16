@@ -17,24 +17,38 @@ except ImportError as exc:
 from app import Desk
 
 class DesktopWorkflow(unittest.TestCase):
-    def test_jitter_starts_enabled_even_with_legacy_preferences(self):
+    def test_jitter_preferences_survive_restart(self):
         from console_ui import JitterSettings
         from tempfile import TemporaryDirectory
         app = W.QApplication.instance() or W.QApplication([])
         with TemporaryDirectory() as folder:
-            settings = C.QSettings(str(Path(folder)/'preferences.ini'), C.QSettings.IniFormat)
-            settings.setValue('iap2/jitter', False)
-            settings.setValue('iap2/jitterRadiusMeters', 0)
-            first = JitterSettings(settings)
-            self.assertTrue(first.toggle.isChecked())
-            self.assertEqual(first.radius.value(), 2)
-            first.radius.setValue(7.5)
-            first.toggle.setChecked(False)
+            filename = str(Path(folder)/'preferences.ini')
+            def load():
+                return JitterSettings(C.QSettings(filename, C.QSettings.IniFormat))
+
+            first = load()
+            self.assertFalse(first.toggle.isChecked())
             self.assertFalse(first.radius.isEnabled())
-            next_launch = JitterSettings(settings)
-            self.assertTrue(next_launch.toggle.isChecked())
-            self.assertTrue(next_launch.radius.isEnabled())
-            self.assertEqual(next_launch.radius.value(), 7.5)
+            self.assertEqual(first.radius.value(), 2)
+            first.toggle.setChecked(True)
+            first.radius.setValue(7.5)
+
+            enabled = load()
+            self.assertTrue(enabled.toggle.isChecked())
+            self.assertTrue(enabled.radius.isEnabled())
+            self.assertEqual(enabled.radius.value(), 7.5)
+            enabled.toggle.setChecked(False)
+
+            disabled = load()
+            self.assertFalse(disabled.toggle.isChecked())
+            self.assertFalse(disabled.radius.isEnabled())
+            self.assertEqual(disabled.radius.value(), 7.5)
+            disabled.toggle.setChecked(True)
+            disabled.radius.setValue(0)
+
+            zero = load()
+            self.assertTrue(zero.toggle.isChecked())
+            self.assertEqual(zero.radius.value(), 0)
 
     def test_select_apply_change_restore(self):
         app=W.QApplication.instance() or W.QApplication([])
