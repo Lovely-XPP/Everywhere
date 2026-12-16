@@ -2,6 +2,7 @@
 
 新增功能
 
+- GitHub Actions 改为手动启动。推送代码或标签、创建或更新拉取请求均不会自动打包。手动运行 Release 仍会调用全部平台的打包工作流。
 - Windows 和 Linux 各提供 C++ Qt 便携包与 IFW 离线安装包，可在 CI 单独选择。macOS 仅分发 Swift 版，Android 改为 C++ Qt 签名 APK。所有打包入口统一使用 Release。
 - Mac 打包可指定 Intel 或 Apple 芯片架构。脚本解压后核对应用及辅助程序的架构和版本。Windows 和 Linux 可在本地复现 CI 的解压、安装和离屏启动检查。
 - 桌面与 Android 新增 C++ Qt 控制台，沿用原版选点、收藏、设备和发送界面。地图在仅更新选点时复用已绘制的底图。Android 可直接运行配件会话，无需 Python。

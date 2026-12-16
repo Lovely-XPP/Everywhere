@@ -44,7 +44,9 @@
 
 手动运行 **Package Swift** 可生成 macOS x64 和 arm64 的 Swift ZIP。**Package Qt** 可选择 Windows x64、Linux x64 或全部，再选择 `deploy` 便携包、`ifw` 离线安装包或 `all`。**package-apk** 生成 Android arm64 签名 APK。各产物在运行记录的 **Artifacts** 单独下载。
 
-向 `main` 推送或提交拉取请求，涉及 Qt 桌面构建相关路径时，CI 自动在 Windows 和 Linux 构建 Release，解压便携包、静默安装 IFW 并离屏自检。这些自动检查不带配件身份，不上传产物。正式发布从 **Actions → Release → Run workflow** 选择分支或标签。工作流核对 Swift 与 Qt 版本及 `CHANGELOG` 条目，收齐四个 Qt 桌面文件、两个 Mac ZIP 和一个 Android APK 后发布 `v<版本号>`。
+推送提交或标签、创建或更新拉取请求均不会自动运行工作流。需要打包时，在 **Actions** 中选择对应工作流并点击 **Run workflow**。Qt 桌面打包仍会对所选格式执行解压或静默安装及离屏自检。
+
+正式发布从 **Actions → Release → Run workflow** 选择分支或标签。Release 调用三个打包工作流，核对 Swift 与 Qt 版本及 `CHANGELOG` 条目，收齐四个 Qt 桌面文件、两个 Mac ZIP 和一个 Android APK 后发布 `v<版本号>`。
 
 APK 构建使用仓库 Actions secrets `ANDROID_KEYSTORE_BASE64`（既有 Android 发布密钥库的 Base64 编码）和 `ANDROID_KEYSTORE_PASSWORD`（密钥库与私钥使用相同密码）。别名默认 `everywhere`，可通过仓库变量 `ANDROID_KEY_ALIAS` 指定。请使用与既有安装包相同的发布密钥，以便用户覆盖升级。
 

@@ -44,7 +44,9 @@ All packaging scripts produce **Release** builds. Windows and Linux generate bot
 
 Run **Package Swift** for macOS x64 and arm64 ZIPs. **Package Qt** lets you choose Windows x64, Linux x64 or both and select `deploy` for portable archives, `ifw` for offline installers or `all` for both formats. **package-apk** builds a signed Android arm64 APK. Download individual files from **Artifacts** on the workflow run.
 
-For relevant desktop changes on pull requests and pushes to `main`, CI builds Windows and Linux Release packages, extracts the portable archives, installs the IFW packages and runs offscreen checks. Automatic checks omit the accessory identity and upload no artifacts. To publish, select a branch or tag under **Actions → Release → Run workflow**. The workflow checks the Swift and Qt versions and the matching `CHANGELOG` section. It publishes `v<version>` once all seven files are present, including four Qt desktop packages, two Mac ZIPs and one Android APK.
+Pushing commits or tags and opening or updating pull requests do not start workflows. To build a package, select its workflow in **Actions** and click **Run workflow**. Qt desktop builds still extract portable archives or silently install IFW packages and run offscreen checks for the selected formats.
+
+To publish, select a branch or tag under **Actions → Release → Run workflow**. Release calls all three packaging workflows and checks the Swift and Qt versions and the matching `CHANGELOG` section. It publishes `v<version>` once all seven files are present, including four Qt desktop packages, two Mac ZIPs and one Android APK.
 
 Set the repository Actions secrets `ANDROID_KEYSTORE_BASE64` (Base64-encoded Android release keystore) and `ANDROID_KEYSTORE_PASSWORD` (shared store and key password). The default key alias is `everywhere`. Set the repository variable `ANDROID_KEY_ALIAS` to select another alias. Reuse the existing release key so users can update an installed APK.
 

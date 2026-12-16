@@ -1,11 +1,6 @@
 name: Package Qt
 
 on:
-  push:
-    branches: [main]
-    paths: ['qt/**', 'package-linux.sh', 'package-windows.ps1', 'swift/Host/**', '.github/**']
-  pull_request:
-    paths: ['qt/**', 'package-linux.sh', 'package-windows.ps1', 'swift/Host/**', '.github/**']
   workflow_call:
     inputs:
       target:
@@ -72,7 +67,6 @@ jobs:
         env:
           EVERYWHERE_QT_PYTHON: ${{ steps.python.outputs.python-path }}
         run: ./package-linux.sh --format "$PACKAGE_FORMAT"
-      # 推送和 PR 只用无配件身份的产物做安装检查，不上传文件。
       - uses: actions/upload-artifact@v7
         if: env.EVERYWHERE_BUNDLE_MFI_IDENTITY == '1' && env.PACKAGE_FORMAT != 'ifw'
         with:
