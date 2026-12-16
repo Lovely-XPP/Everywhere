@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from qt.android_toolchain import select
+from qt.android_toolchain import select, verify_build_tools
 
 
 class AndroidTargets(unittest.TestCase):
@@ -24,6 +24,18 @@ class AndroidTargets(unittest.TestCase):
         env = patch.dict(os.environ, {"EVERYWHERE_ANDROID_API": ""})
         env.start()
         self.addCleanup(env.stop)
+
+    def test_qt_deployment_build_tools(self):
+        settings = self.sdk / "android-EverywhereQt-deployment-settings.json"
+        with self.assertRaisesRegex(SystemExit, "部署配置"):
+            verify_build_tools(settings, "36.0.0")
+        for content in ('{}', '{"sdkBuildToolsRevision": ""}', '{"sdkBuildToolsRevision": "35.0.0"}'):
+            with self.subTest(content=content):
+                settings.write_text(content)
+                with self.assertRaisesRegex(SystemExit, "sdkBuildToolsRevision"):
+                    verify_build_tools(settings, "36.0.0")
+        settings.write_text('{"sdkBuildToolsRevision": "36.0.0"}')
+        verify_build_tools(settings, "36.0.0")
 
     def test_qt_sdk_selection(self):
         api, platform, _, _, missing = select(self.sdk)

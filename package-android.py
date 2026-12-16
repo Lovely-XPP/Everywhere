@@ -10,7 +10,7 @@ import sys
 import tempfile
 import zipfile
 
-from qt.android_toolchain import require_packages, revision, sdkmanager, select
+from qt.android_toolchain import require_packages, revision, sdkmanager, select, verify_build_tools
 from qt.app_version import VERSION
 
 ROOT = Path(__file__).resolve().parent
@@ -88,6 +88,7 @@ def package(args, work, kit, host, api, platform, tools, ndk):
     if source := os.getenv("FETCHCONTENT_SOURCE_DIR_ANDROID_OPENSSL"):
         options.append(f"-DFETCHCONTENT_SOURCE_DIR_ANDROID_OPENSSL={Path(source).resolve()}")
     run(kit / "bin/qt-cmake", "-S", ROOT / "qt", "-B", build, "-G", "Ninja", *options)
+    verify_build_tools(build / "cpp/android-EverywhereQt-deployment-settings.json", tools.name)
     run("cmake", "--build", build, "--config", "Release", "--target", "apk", "--parallel")
     release = build / "cpp/android-build/build/outputs/apk/release"
     metadata = json.loads((release / "output-metadata.json").read_text(encoding="utf-8"))

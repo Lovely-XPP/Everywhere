@@ -10,7 +10,7 @@
 
 修复bug
 
-- 修复 Android CI 未配置 `sdkmanager` 时打包中断的问题。构建前自动准备命令行工具，并检查指定的 SDK、Build Tools 和 NDK。
+- 修复 Android CI 缺少 `sdkmanager` 或 Qt 6.10.3 向 Gradle 传入空版本号导致的打包失败。构建前自动准备命令行工具，并核对 SDK、NDK 和 Qt 部署配置中的 Build Tools 版本。
 - Windows 和 Linux 的含私钥版本会在解压便携包和安装 IFW 包后核对配件身份。缺少证书、私钥或文件不匹配时停止导出。
 - 补齐 Linux CI 的 XCB 依赖，避免在精简环境中无法启动 IFW 打包工具或加载 X11 窗口插件。
 - 修复 C++ Qt 控制台在部分字体下显示不全第 4 步和恢复提示的问题。

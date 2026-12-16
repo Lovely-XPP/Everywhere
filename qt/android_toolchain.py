@@ -1,5 +1,6 @@
 """选择 Android 打包工具链。准备环境与独立打包入口共用相同的版本和完整性检查。"""
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -110,6 +111,17 @@ def select(sdk, ndk_override=None):
 def require_packages(missing):
     if missing:
         raise SystemExit("Android SDK 仍缺少组件：" + ", ".join(missing))
+
+
+def verify_build_tools(settings: Path, expected: str):
+    """在编译前核对 Qt 部署配置。缺失、损坏或与选定的 Build Tools 版本不符时中止打包。"""
+    try:
+        config = json.loads(settings.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"无法读取 Qt Android 部署配置 {settings}：{error}") from error
+    actual = config.get("sdkBuildToolsRevision") if isinstance(config, dict) else None
+    if actual != expected:
+        raise SystemExit(f"{settings} 中 sdkBuildToolsRevision 应为 {expected}，实际为 {actual!r}")
 
 
 if __name__ == "__main__":

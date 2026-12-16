@@ -78,6 +78,11 @@ if(ANDROID)
         QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
         QT_ANDROID_VERSION_CODE "${version_code}"
         QT_ANDROID_MIN_SDK_VERSION 28)
+    # Qt 6.10.3 指定缓存变量后会跳过自动探测，部署配置仍需从目标属性读取版本。
+    if(QT_ANDROID_SDK_BUILD_TOOLS_REVISION)
+        set_property(TARGET EverywhereQt PROPERTY QT_ANDROID_SDK_BUILD_TOOLS_REVISION
+            "${QT_ANDROID_SDK_BUILD_TOOLS_REVISION}")
+    endif()
     if(EVERYWHERE_ANDROID_TARGET)
         set_target_properties(EverywhereQt PROPERTIES
             QT_ANDROID_TARGET_SDK_VERSION "${EVERYWHERE_ANDROID_TARGET}"
