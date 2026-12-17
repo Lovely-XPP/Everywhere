@@ -2,7 +2,7 @@
 #include <QtTest>
 #include <openssl/pem.h>
 
-/// 使用一次性密钥验证与 Python 端兼容的 P-256 原始签名格式，不读取发布身份。
+/// 使用一次性密钥验证 P-256 原始签名格式，不读取发布身份。
 class IdentityTest final : public QObject {
     Q_OBJECT
   private slots:

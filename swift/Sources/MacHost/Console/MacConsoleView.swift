@@ -271,7 +271,13 @@ struct MacConsoleView: View {
                         HStack {
                             LocationSendButton(recoveryAction: "恢复原始定位") {
                                 guard let point = model.draftPoint else { return nil }
-                                return iap2.preparePointSend(point, jitter: positionJitter, radiusMeters: radiusMeters ?? savedRadius)
+                                let name = placeName
+                                let send = iap2.preparePointSend(point, jitter: positionJitter, radiusMeters: radiusMeters ?? savedRadius) { [book] in
+                                    book.record(point, name: name)
+                                }
+                                guard let send else { return nil }
+                                let target = (iap2.devices[iap2.address] ?? "iPhone") + " · " + iap2.address
+                                return LocationSendRequest(target: target, point: point, execute: send)
                             } label: {
                                 Label(iap2.needsResume ? "确认选点并继续发送" : "发送地图选点", systemImage: "location.fill")
                             }
@@ -442,7 +448,7 @@ struct MacConsoleView: View {
         }
     }
 
-    /// 切换后端以及选择本机已安装的 Python 解释器，不启动安装流程。
+    /// 切换后端以及选择本机已安装的 DeviceLocation 程序，不启动安装流程。
     private var backendPanel: some View {
         GroupBox("执行后端") {
             VStack(alignment: .leading, spacing: 8) {
@@ -477,15 +483,15 @@ struct MacConsoleView: View {
                 } else if model.backendMode == .simulator {
                     Text("仅列出已启动的 iOS 模拟器。").font(.caption)
                 } else {
-                    Button("选择已安装的 Python 可执行文件…") { choosePythonExecutable() }
-                        .disabled(!model.canChangePython)
-                    Text(model.modernPythonURL?.path ?? "未选择解释器")
+                    Button("选择已安装的 DeviceLocation 可执行文件…") { chooseHelperExecutable() }
+                        .disabled(!model.canChangeHelper)
+                    Text(model.modernHelperURL?.path ?? "未选择定位程序")
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
-                    Text("新解释器路径只用于后续启动 helper；不会自动中断或重放正在执行的定位。")
+                    Text("新定位程序路径只用于后续启动 helper；不会自动中断或重放正在执行的定位。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("现代 USB 实验路径，面向 iOS/iPadOS 17.4+。需要已配置相应 Python 环境；具体版本组合待实测。")
+                    Text("现代 USB 实验路径，面向 iOS/iPadOS 17.4+。需要本机 DeviceLocation 程序；具体版本组合待实测。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -643,7 +649,8 @@ struct MacConsoleView: View {
                           let session = model.selectedDevice?.sessionVersion else { return nil }
                     let name = placeName
                     let mode = model.backendMode
-                    return {
+                    let target = (model.selectedDevice?.name ?? "所选设备") + " · " + String(device.suffix(8))
+                    return LocationSendRequest(target: target, point: point) {
                         Task {
                             guard model.backendMode == mode, model.selectedDeviceID == device,
                                   model.selectedDevice?.sessionVersion == session, model.draftPoint == point else { return }
@@ -752,18 +759,18 @@ struct MacConsoleView: View {
             .textSelection(.enabled)
     }
 
-    /// 通过系统文件选择器让用户明确指定已存在的解释器，不安装软件或更改系统环境。
-    private func choosePythonExecutable() {
-        guard model.canChangePython else { return }
+    /// 通过系统文件选择器让用户明确指定已存在的定位程序，不安装软件或更改系统环境。
+    private func chooseHelperExecutable() {
+        guard model.canChangeHelper else { return }
         let panel = NSOpenPanel()
-        panel.title = "选择受信任的 Python 可执行文件"
-        panel.message = "请选择已配置现代 USB 后端依赖的 Python 解释器；如使用虚拟环境，请选择该环境的 bin/python。"
+        panel.title = "选择受信任的 DeviceLocation 可执行文件"
+        panel.message = "请选择从本项目构建的原生 DeviceLocation 可执行文件。"
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.resolvesAliases = false
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await model.changePythonURL(url) }
+        Task { await model.changeHelperURL(url) }
     }
 }
 

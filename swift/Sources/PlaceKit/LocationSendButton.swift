@@ -1,20 +1,32 @@
 import SwiftUI
+#if SWIFT_PACKAGE
+import ScenarioKit
+#endif
+
+/// 同一次点击产生的目标说明、WGS 84 坐标（度）与待执行操作，弹窗期间不跟随设备刷新而变化。
+public struct LocationSendRequest {
+    let summary: String
+    let execute: () -> Void
+
+    /// target 使用设备名称和可区分同名设备的标识。execute 仍须核对连接与会话版本。
+    public init(target: String, point: GeoPoint, execute: @escaping () -> Void) {
+        let coordinates = String(format: "%.7f, %.7f", locale: Locale(identifier: "en_US_POSIX"), point.latitude, point.longitude)
+        summary = "目标设备：\(target)\n选点：\(coordinates)"
+        self.execute = execute
+    }
+}
 
 /// 两端共用的发送入口。点击时保存本次选点操作，取消或关闭提示时丢弃。
 @MainActor
 public struct LocationSendButton<Label: View>: View {
-    private struct PendingSend {
-        let execute: () -> Void
-    }
-
-    private let prepare: () -> (() -> Void)?
+    private let prepare: () -> LocationSendRequest?
     private let recoveryAction: String
     private let deviceLocation: Bool
     private let label: Label
-    @State private var pending: PendingSend?
+    @State private var pending: LocationSendRequest?
 
     /// prepare 只捕获目标、会话和坐标；返回的操作仅在用户点击「我已知晓」后执行。
-    public init(recoveryAction: String, deviceLocation: Bool = true, prepare: @escaping () -> (() -> Void)?, @ViewBuilder label: () -> Label) {
+    public init(recoveryAction: String, deviceLocation: Bool = true, prepare: @escaping () -> LocationSendRequest?, @ViewBuilder label: () -> Label) {
         self.recoveryAction = recoveryAction
         self.deviceLocation = deviceLocation
         self.prepare = prepare
@@ -23,8 +35,8 @@ public struct LocationSendButton<Label: View>: View {
 
     public var body: some View {
         Button {
-            guard pending == nil, let execute = prepare() else { return }
-            pending = PendingSend(execute: execute)
+            guard pending == nil else { return }
+            pending = prepare()
         } label: { label }
         .alert("发送选点前请确认", isPresented: Binding(
             get: { pending != nil },
@@ -32,10 +44,11 @@ public struct LocationSendButton<Label: View>: View {
         ), presenting: pending) { request in
             Button("我已知晓") { request.execute() }
             Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text(deviceLocation
-                 ? "请确认已在目标手机的「设置 → 隐私与安全性 → 定位服务」关闭定位。发送后，请重新打开手机定位服务，查看新的位置。需要恢复时，点击「恢复原始定位」。"
-                 : "确认后将向当前目标发送位置。需要清除时，点击「\(recoveryAction)」。")
+        } message: { request in
+            let instructions = deviceLocation
+                ? "请确认已在目标手机的「设置 → 隐私与安全性 → 定位服务」关闭定位。发送后，请重新打开手机定位服务，查看新的位置。需要恢复时，点击「\(recoveryAction)」。"
+                : "本次只更新手机应用内的蓝牙位置标记。需要清除时，点击「\(recoveryAction)」。"
+            Text(request.summary + "\n\n" + instructions)
         }
     }
 }

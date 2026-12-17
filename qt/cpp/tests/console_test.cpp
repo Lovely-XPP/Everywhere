@@ -6,11 +6,13 @@
 class FakeAccessory final : public Accessory {
   public:
     int commands = 0;
-    void scan() override {
-        emit devices({QJsonObject{{"id", "AA:BB:CC:DD:EE:FF"}, {"name", "Phone"}}}, "11:22:33:44:55:66", {});
-    }
+    QJsonArray paired{QJsonObject{{"id", "AA:BB:CC:DD:EE:FF"}, {"name", "Phone"}}};
+    void scan() override { emit devices(paired, "11:22:33:44:55:66", {}); }
     void open(QString, QByteArray) override { emit progress("等待认证", false); }
-    void send(Iap2::Target) override { ++commands; }
+    void send(Iap2::Target target, QString name) override {
+        ++commands;
+        emit accepted({name, target.point});
+    }
     void stop() override { emit ended({}); }
 };
 
@@ -37,6 +39,8 @@ class ConsoleTest final : public QObject {
     static void answer(QString name) {
         QTimer::singleShot(0, qApp, [name] {
             auto d = QApplication::activeModalWidget();
+            if (!d && QApplication::activeWindow())
+                d = QApplication::activeWindow()->findChild<QDialog *>("consoleDialog");
             QVERIFY(d);
             auto b = findButton(*d, name);
             if (!b) {
@@ -47,7 +51,8 @@ class ConsoleTest final : public QObject {
         });
     }
     void localMap(QWidget &window) {
-        auto map = window.findChild<MapView *>();
+        auto map = qobject_cast<MapView *>(&window);
+        if (!map) map = window.findChild<MapView *>();
         QVERIFY(map);
         // 可选的本地 XYZ 样图用于检查玻璃在复杂纹理上的可读性。
         auto tiles = qEnvironmentVariable("EVERYWHERE_TEST_MAP");
@@ -89,6 +94,21 @@ class ConsoleTest final : public QObject {
         QCOMPARE(MapView::unproject({-1, 0}, 1).lon, 179.296875);
         QVERIFY(Iap2::localAddress("02:00:00:00:00:00").isEmpty());
         QCOMPARE(Iap2::localAddress("12-34-56-AB-CD-EF").toHex(), QByteArray("123456abcdef"));
+    }
+    void mapDatum() {
+        // 与 Swift PlaceKit 使用同一北京参考点。默认图层不能因上一次的自定义设置发生偏移。
+        MapView map;
+        const Point beijing{39.908823, 116.397470}, overseas{-33.86, 151.2};
+        map.setOffsetLayer(true);
+        QVERIFY(map.displayPoint(beijing) == beijing);
+        localMap(map);
+        map.setOffsetLayer(true);
+        auto projected = map.displayPoint(beijing);
+        QVERIFY(projected.near({39.910226, 116.403714}, 1e-5));
+        QVERIFY(map.worldPoint(projected).near(beijing, 1e-8));
+        QVERIFY(map.displayPoint(overseas) == overseas);
+        map.layer(MapView::osm, "© OpenStreetMap contributors");
+        QVERIFY(map.displayPoint(beijing) == beijing);
     }
     void placesAndTiles() {
         Desktop window(fixture);
@@ -187,7 +207,7 @@ class ConsoleTest final : public QObject {
         link.feed(ack.left(7));
         link.feed(ack.mid(7));
         QCOMPARE(writes.takeFirst(), frame(64, syn[5], 254));
-        link.submit({p, false, 2});
+        QVERIFY(!link.submit({p, false, 2}));
         auto joined = message(0x1d02) + message(0xaa05) + message(0xfffa, parameter(1) + parameter(2));
         auto first = frame(64, 255, syn[5], 1, joined.left(4));
         link.feed(first);
@@ -195,16 +215,39 @@ class ConsoleTest final : public QObject {
         link.feed(frame(64, 0, syn[5], 1, joined.mid(4)));
         QCOMPARE(writes.size(), 3);
         QVERIFY(events.last()[1].toBool());
-        link.submit({p, false, 2});
+        QVERIFY(!link.submit({{91, 0}, false, 2}));
+        QVERIFY(link.submit({p, false, 2}));
+        QJsonObject acknowledged;
+        connect(&link, &Link::protocolEvent, this, [&](QJsonObject event) {
+            if (event["event"] == "location_link_acknowledged") acknowledged = event;
+        });
         auto packet = writes.last();
         QVERIFY(packet.contains("$GPGGA"));
         QVERIFY(packet.contains("$GPRMC"));
+        // 替换草稿不应改变尚在路上的回执坐标。
+        link.submit({{1, -1}, false, 0});
+        QVERIFY(acknowledged.isEmpty());
         link.feed(frame(64, 1, packet[5], 1, message(0xfffc)));
+        QCOMPARE(acknowledged["count"].toInt(), 1);
+        QCOMPARE(acknowledged["latitude"].toDouble(), p.lat);
+        QCOMPARE(acknowledged["longitude"].toDouble(), p.lon);
         QVERIFY(events.last()[0].toString().contains("暂停"));
         writes.clear();
         link.submit({p, false, 2});
         QVERIFY(writes.isEmpty());
         QVERIFY(errors.isEmpty());
+        // 恢复订阅立即发送。只有确认前一包后才为下一周期排期，取消订阅同时撤掉排期。
+        link.feed(frame(64, 2, packet[5], 1, message(0xfffa, parameter(1))));
+        QVERIFY(writes.last().contains("$GPGGA"));
+        link.feed(frame(64, 2, writes.last()[5]));
+        writes.clear();
+        QTRY_VERIFY_WITH_TIMEOUT(!writes.isEmpty(), 1800);
+        QVERIFY(writes.last().contains("$GPGGA"));
+        link.feed(frame(64, 2, writes.last()[5]));
+        link.feed(frame(64, 3, writes.last()[5], 1, message(0xfffc)));
+        writes.clear();
+        QTest::qWait(1100);
+        QVERIFY(writes.isEmpty());
         packet[8] ^= 1;
         link.feed(packet);
         QCOMPARE(errors.count(), 1);
@@ -244,6 +287,46 @@ class ConsoleTest final : public QObject {
         backend.call(request, reply);
         QTRY_VERIFY(done);
         QVERIFY(error.contains("已变化"));
+    }
+    // 覆盖手机指引中最容易额外占行的第 4 步和恢复提示，以及切换字体后的重新排版。
+    void guideRows() {
+        MapView map(true);
+        localMap(map);
+        applyTheme(&map);
+        map.resize(412, 866);
+        map.show();
+        auto guide = map.guide;
+        const auto numbers = guide->findChildren<QLabel *>("guideIndex");
+        const auto captions = guide->findChildren<QLabel *>("guideStep");
+        auto recovery = guide->findChild<QLabel *>("recovery");
+        QCOMPARE(numbers.size(), 4);
+        QCOMPARE(captions.size(), 4);
+        QVERIFY(recovery);
+        auto check = [&] {
+            for (int i = 0; i < captions.size(); ++i) {
+                auto text = captions[i];
+                auto number = numbers[i];
+                QTRY_VERIFY(qAbs(number->geometry().center().y() - text->geometry().center().y()) <= 1);
+                QVERIFY(text->geometry().left() > number->geometry().right());
+                QVERIFY(text->height() >= text->heightForWidth(text->width()));
+                if (text->fontMetrics().horizontalAdvance(text->text()) <= text->width())
+                    QVERIFY(text->height() <= captions.front()->height() + 2);
+            }
+            QVERIFY(recovery->height() >= recovery->heightForWidth(recovery->width()));
+            QVERIFY(recovery->mapTo(guide, recovery->rect().bottomLeft()).y() < guide->height());
+        };
+        QTRY_VERIFY(guide->isVisible() && captions.last()->width() > 0);
+        check();
+        const int original = guide->height();
+        guide->setStyleSheet("QLabel#guideStep, QLabel#recovery { font-size: 19px; }");
+        QTRY_VERIFY(guide->height() > original);
+        check();
+        QVERIFY(captions.last()->height() > captions.front()->height());
+        capture(map, "guide-large");
+        guide->configure(true);
+        guide->setStyleSheet({});
+        QTRY_VERIFY(guide->height() <= original);
+        check();
     }
     void floatingPanels() {
         Desktop window(fixture);
@@ -313,6 +396,31 @@ class ConsoleTest final : public QObject {
         window.close();
         QTRY_VERIFY(!window.isVisible());
     }
+    void desktopDeviceSelection() {
+        Desktop window(fixture);
+        localMap(window);
+        window.show();
+        qputenv("EVERYWHERE_TEST_DISAPPEAR", "1");
+        window.findChild<QPushButton *>("softwareCard")->click();
+        qunsetenv("EVERYWHERE_TEST_DISAPPEAR");
+        auto list = window.findChild<QListWidget *>("softwareDevices");
+        QVERIFY(list);
+        QTRY_COMPARE(list->count(), 2);
+        auto refresh = findButton(window, "刷新");
+        QVERIFY(refresh);
+        list->setCurrentRow(1);
+        for (int i = 0; i < 2; ++i) {
+            refresh->click();
+            QTRY_VERIFY(refresh->isEnabled());
+            QCOMPARE(list->count(), 1);
+            QCOMPARE(list->currentRow(), -1);
+        }
+        refresh->click();
+        QTRY_COMPARE(list->currentRow(), 1);
+        QCOMPARE(list->currentItem()->data(Qt::UserRole).toString(), "TEST-B");
+        window.close();
+        QTRY_VERIFY(!window.isVisible());
+    }
     void desktop() {
         Desktop window(fixture);
         localMap(window);
@@ -333,8 +441,15 @@ class ConsoleTest final : public QObject {
         apply->click();
         QVERIFY(!history->toPlainText().contains("set "));
         QTimer::singleShot(0, &window, [&] {
+            auto dialog = QApplication::activeModalWidget();
+            QVERIFY(dialog);
+            bool summary = false;
+            for (auto label : dialog->findChildren<QLabel *>()) {
+                summary |= label->text().contains("TEST-B") && label->text().contains("22.5000000, 114.5000000");
+            }
             list->setCurrentRow(0);
-            findButton(*QApplication::activeModalWidget(), "我已知晓")->click();
+            findButton(*dialog, "我已知晓")->click();
+            QVERIFY(summary);
         });
         apply->click();
         QVERIFY(history->toPlainText().contains("连接已变化"));
@@ -343,6 +458,15 @@ class ConsoleTest final : public QObject {
         apply->click();
         QTRY_VERIFY(history->toPlainText().contains("set 22.5 114.5"));
         QTRY_VERIFY(apply->isEnabled());
+        Dropdown *transport = nullptr;
+        for (auto item : window.findChildren<Dropdown *>())
+            if (item->accessibleName() == "连接方式") transport = item;
+        QVERIFY(transport);
+        transport->setCurrentIndex(transport->findData("Network"));
+        QVERIFY(!apply->isEnabled());
+        QVERIFY(findButton(window, "恢复原始定位")->isEnabled());
+        transport->setCurrentIndex(transport->findData("auto"));
+        QVERIFY(apply->isEnabled());
         auto tabs = window.findChildren<QTabBar *>();
         for (auto bar : tabs) {
             if (bar->tabText(0) == "地点") {
@@ -380,6 +504,99 @@ class ConsoleTest final : public QObject {
         window.close();
         QTRY_VERIFY(!window.isVisible());
     }
+    void mobilePreview() {
+        Mobile window(std::make_unique<FakeAccessory>(), QUuid::createUuid().toString());
+        localMap(window);
+        window.resize(320, 660);
+        window.show();
+        auto map = window.findChild<MapView *>();
+        auto places = window.findChild<Places *>();
+        QTRY_VERIFY(findButton(window, "设置"));
+        findButton(window, "设置")->click();
+        auto save = findButton(window, "收藏地点");
+        auto preview = findButton(window, "在地图上查看草稿");
+        auto status = window.findChild<QLabel *>("accessoryStatus");
+        QVERIFY(save && preview && status && map && places);
+        QVERIFY(!save->isEnabled());
+        const auto message = status->text();
+        auto lat = field(window, "纬度"), lon = field(window, "经度");
+        QTest::keyClicks(lat, "91");
+        QTest::keyClicks(lon, "120.1");
+        preview->click();
+        QVERIFY(map->inspector->isVisible());
+        QCOMPARE(status->text(), message);
+        QVERIFY(!save->isEnabled());
+        lat->selectAll();
+        QTest::keyClicks(lat, "30.2");
+        preview->click();
+        QVERIFY(!map->inspector->isVisible());
+        QCOMPARE(lat->text(), "30.20000000");
+        findButton(window, "设置")->click();
+        QVERIFY(save->isEnabled());
+        QTest::keyClick(lon, Qt::Key_Backspace);
+        QVERIFY(!save->isEnabled());
+        places->remember("favorites", {"人民广场", {31.2304, 121.4737}});
+        findButton(window, "地点簿")->click();
+        auto dialog = window.findChild<QDialog *>("consoleDialog");
+        QVERIFY(dialog && dialog->isVisible());
+        auto list = dialog->findChild<QListWidget *>();
+        QCOMPARE(list->count(), 1);
+        for (const auto size : {QSize(320, 660), QSize(711, 272), QSize(411, 864)}) {
+            window.resize(size);
+            QTRY_VERIFY(window.rect().contains(dialog->geometry()));
+            auto close = findButton(*dialog, "关闭");
+            QVERIFY(close && dialog->rect().contains(close->geometry()));
+            QVERIFY(list->viewport()->height() > 40);
+            capture(*dialog, QString("browser-%1").arg(size.width()));
+        }
+        emit list->itemClicked(list->item(0));
+        QCOMPARE(lon->text(), "121.47370000");
+        QVERIFY(!map->inspector->isVisible());
+        window.resize(860, 412);
+        QTRY_VERIFY(map->inspector->isVisible());
+        preview->click();
+        QVERIFY(map->inspector->isVisible());
+    }
+    void mobileDevices() {
+        auto driver = std::make_unique<FakeAccessory>();
+        auto fake = driver.get();
+        const QJsonObject other{{"id", "00:11:22:33:44:55"}, {"name", "Phone"}};
+        fake->paired.append(other);
+        Mobile window(std::move(driver), QUuid::createUuid().toString());
+        localMap(window);
+        window.resize(390, 800);
+        window.show();
+        findButton(window, "设置")->click();
+        window.findChild<QTabBar *>()->setCurrentIndex(1);
+        auto devices = window.findChild<Dropdown *>();
+        auto refresh = findButton(window, "刷新设备");
+        auto connect = findButton(window, "连接所选 iPhone");
+        auto address = field(window, "安卓本机蓝牙地址");
+        QVERIFY(devices && refresh && connect && address);
+        QTRY_COMPARE(devices->count(), 2);
+        QCOMPARE(devices->currentIndex(), -1);
+        QVERIFY(!connect->isEnabled());
+        devices->setCurrentIndex(0);
+        address->setText("22:33:44:55:66:77");
+        fake->paired = {other};
+        refresh->click();
+        refresh->click();
+        QCOMPARE(address->text(), "22:33:44:55:66:77");
+        QCOMPARE(devices->currentIndex(), -1);
+        QVERIFY(!connect->isEnabled());
+        fake->paired.append(QJsonObject{{"id", "aa:bb:cc:dd:ee:ff"}, {"name", "Phone"}});
+        refresh->click();
+        QCOMPARE(devices->currentIndex(), 1);
+        QVERIFY(connect->isEnabled());
+        fake->paired = {other};
+        refresh->click();
+        auto status = window.findChild<QLabel *>("accessoryStatus");
+        QVERIFY(status && status->text().contains("重新选择"));
+        devices->setCurrentIndex(0);
+        QVERIFY(!status->text().contains("重新选择"));
+        findButton(window, "自动获取")->click();
+        QCOMPARE(address->text(), "11:22:33:44:55:66");
+    }
     void mobile() {
         auto driver = std::make_unique<FakeAccessory>();
         auto fake = driver.get();
@@ -405,20 +622,81 @@ class ConsoleTest final : public QObject {
         settings->click();
         auto tabs = window.findChild<QTabBar *>();
         tabs->setCurrentIndex(1);
+        window.resize(320, 660);
+        auto radius = window.findChild<QDoubleSpinBox *>("mobileRadius");
+        auto address = field(window, "安卓本机蓝牙地址");
+        auto dropdown = window.findChild<Dropdown *>();
+        auto toggle = window.findChild<QCheckBox *>();
+        QVERIFY(radius && address && dropdown && toggle);
+        QTRY_VERIFY(radius->height() >= address->minimumHeight());
+        auto more = findButton(*radius->parentWidget(), "+");
+        auto less = findButton(*radius->parentWidget(), "−");
+        QVERIFY(more && less && !more->isEnabled() && !less->isEnabled());
+        QVERIFY(more->mapTo(map->inspector, more->rect().topRight()).x() < map->inspector->width());
+        QVERIFY(radius->width() > radius->fontMetrics().horizontalAdvance(radius->text()));
+        dropdown->setCurrentIndex(-1);
+        capture(window, "phone-no-device");
+        toggle->click();
+        more->click();
+        QCOMPARE(radius->value(), 2.5);
+        less->click();
+        QCOMPARE(radius->value(), 2.);
+        toggle->click();
+        dropdown->setCurrentIndex(0);
+        window.resize(390, 800);
         auto connectButton = findButton(window, "连接所选 iPhone");
         QVERIFY(connectButton && connectButton->isEnabled());
         connectButton->click();
+        auto status = window.findChild<QLabel *>("accessoryStatus");
+        QVERIFY(status);
+        QVERIFY(findButton(window, "断开连接"));
+        emit fake->ended("未发现 iAP2 服务");
+        QCOMPARE(status->text(), "未发现 iAP2 服务");
+        connectButton->click();
+        QTest::keyClick(&window, Qt::Key_Back);
+        QVERIFY(window.isVisible() && !map->inspector->isVisible());
         emit map->picked({22.5, 114.5}, "深圳");
+        QVERIFY(settings->isVisible());
+        settings->click();
         auto apply = findButton(window, "发送地图选点");
-        QVERIFY(!apply->isEnabled());
+        QVERIFY(apply && !apply->isEnabled());
+        auto places = window.findChild<Places *>();
+        QVERIFY(places && places->records("recent").isEmpty());
+        auto save = findButton(window, "收藏地点");
+        QVERIFY(save);
+        QTimer::singleShot(0, &window, [&window] {
+            auto dialog = window.findChild<QDialog *>("consoleDialog");
+            QVERIFY(dialog);
+            QTest::keyClick(dialog, Qt::Key_Back);
+            if (dialog->isVisible()) {
+                dialog->close();
+                QFAIL("返回键未关闭收藏名称弹窗");
+            }
+        });
+        save->click();
+        QVERIFY(window.isVisible() && map->inspector->isVisible());
+        QVERIFY(places->records("favorites").isEmpty());
         emit fake->progress("认证通过", true);
         QVERIFY(apply->isEnabled());
         answer("取消");
         apply->click();
         QCOMPARE(fake->commands, 0);
+        QTimer::singleShot(0, fake, [fake] {
+            emit fake->progress("重新连接", false);
+            emit fake->progress("已重新认证", true);
+        });
+        answer("我已知晓");
+        apply->click();
+        QCOMPARE(fake->commands, 0);
+        QVERIFY(places->records("recent").isEmpty());
         answer("我已知晓");
         apply->click();
         QCOMPARE(fake->commands, 1);
+        QVERIFY(findButton(window, "恢复原始定位"));
+        const auto recent = places->records("recent");
+        QCOMPARE(recent.size(), 1);
+        QCOMPARE(recent.first().name, "深圳");
+        QVERIFY(recent.first().point.near({22.5, 114.5}, 1e-8));
         QTest::keyClick(field(window, "纬度"), Qt::Key_Backspace);
         QVERIFY(!apply->isEnabled());
         window.resize(860, 520);
@@ -428,10 +706,30 @@ class ConsoleTest final : public QObject {
         window.resize(720, 360);
         QTRY_VERIFY(map->guide->height() < 60);
         QVERIFY(!map->guide->geometry().intersects(map->inspector->geometry()));
-        auto scroll = map->inspector->findChild<QScrollArea *>();
-        QVERIFY(scroll && scroll->viewport()->height() >= 90);
+        auto scroll = map->inspector->findChild<QScrollArea *>("mobileEditors");
+        QTRY_VERIFY(scroll && scroll->viewport()->height() >= 90);
         QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
         capture(window, "phone-compact");
+        window.resize(711, 272);
+        emit fake->progress("请在系统的应用权限中允许访问附近设备，然后刷新。", true);
+        QTRY_VERIFY(status->height() >= status->heightForWidth(status->width()));
+        QVERIFY(scroll->viewport()->height() >= 42);
+        QVERIFY(map->collapse->isVisible());
+        QVERIFY(tabs->mapTo(&window, tabs->rect().topRight()).x() < map->collapse->mapTo(&window, QPoint()).x());
+        capture(window, "phone-short");
+        emit fake->progress("RFCOMM 通信失败 · 蓝牙连接已中断，请确认配对状态并保持目标手机解锁。"
+                            "5 秒后重试同一台 iPhone（第 2/2 次）", false);
+        capture(window, "phone-short-error");
+        QTRY_VERIFY(status->height() >= status->heightForWidth(status->width()));
+        QTRY_VERIFY(scroll->viewport()->height() >= 42);
+        emit fake->progress("RFCOMM 通信失败 · java.io.IOException: read failed, socket might closed or timeout, "
+                            "read ret: -1. Connection reset by peer. 5 秒后重试同一台 iPhone（第 2/2 次）", false);
+        QTRY_VERIFY(status->height() >= status->heightForWidth(status->width()));
+        capture(window, "phone-long-error");
+        QVERIFY(scroll->viewport()->height() >= 42);
+        window.resize(720, 360);
+        emit fake->progress("RFCOMM 连接中断", false);
+        QVERIFY(status->text().contains("结果未知"));
         findButton(window, "恢复原始定位")->click();
         QVERIFY(!apply->isEnabled());
         window.close();

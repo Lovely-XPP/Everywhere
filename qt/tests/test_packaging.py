@@ -43,8 +43,9 @@ class ReleaseTest(unittest.TestCase):
         package.resources(stage, [])
         with tarfile.open(stage / "licenses/accessory_location/source.tar.gz") as source:
             self.assertIn("qt/cpp/symbols.inc", source.getnames())
-            self.assertIn("qt/service_entry.py", source.getnames())
-            self.assertIn("qt/tests/test_protocol.py", source.getnames())
+            self.assertIn("qt/cpp/backend/service.cpp", source.getnames())
+            self.assertIn("qt/cpp/tests/service_test.cpp", source.getnames())
+            self.assertFalse(any(n.endswith((".py", ".pyc")) for n in source.getnames()))
             self.assertFalse(any(n.endswith((".p12", ".pk8", ".p7b")) for n in source.getnames()))
         name = app.relative_to(self.work).as_posix()
         portable = package.portable(stage, self.output)
@@ -77,6 +78,17 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(ElementTree.parse(component / "meta/package.xml").findtext("Version"), package.VERSION)
         config = ElementTree.parse(self.work / "config.xml")
         self.assertEqual(config.findtext("RunProgram"), "@TargetDir@/bin/" + package.APP)
+
+    def test_runtime_excludes_scripts_and_interpreters(self):
+        """解释器、脚本或缓存存在时，在任何成品程序启动前拒绝发布。"""
+        for name in ("python313.dll", "libpython3.13.so", "main.py", "worker.PYC", "PySide6", "__pycache__"):
+            with self.subTest(path=name), patch.object(package.subprocess, "check_output") as launch:
+                path = self.work / name
+                path.touch()
+                with self.assertRaisesRegex(RuntimeError, "脚本或解释器"):
+                    package.smoke_test(self.work, [], self.work)
+                launch.assert_not_called()
+                path.unlink()
 
     def test_deployed_version_mismatch_stops_before_backend(self):
         with patch.object(package.subprocess, "check_output", return_value="0.0.0\n"), \

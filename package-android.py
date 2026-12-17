@@ -54,7 +54,9 @@ def verify_apk(apk, tools, work, api):
     classes = {"Lorg/qtproject/qt/android/bluetooth/QtBluetoothBroadcastReceiver;",
                "Lorg/qtproject/qt/android/bindings/QtActivity;"}
     with zipfile.ZipFile(apk) as archive:
-        if archive.testzip() or any("libpython" in n or "pyside6" in n.lower() for n in archive.namelist()):
+        names = (name.lower() for name in archive.namelist())
+        if archive.testzip() or any("python" in name or "pyside" in name or "__pycache__" in name or
+                                    name.endswith((".py", ".pyc", ".pyw", ".pyo", ".pyd", ".pyz")) for name in names):
             raise SystemExit("APK 损坏或混入 Python 运行库")
         for name in archive.namelist():
             if name.startswith("lib/arm64-v8a/"):

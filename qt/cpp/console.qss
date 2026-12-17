@@ -31,8 +31,9 @@ QPushButton#shortcut {background:@glassCard;border:1px solid @glassLine;border-r
 QPushButton#shortcut:hover,QPushButton#shortcut:focus {background:@glassBar;border-color:@accent;}
 QFrame#favoriteBadge {background:rgba(118,101,211,32);border-radius:9px;}
 QFrame#recentBadge {background:rgba(239,139,39,32);border-radius:9px;}
-QPushButton,QLineEdit,QPlainTextEdit,QListWidget {background:@inset;border:1px solid @border;border-radius:9px;padding:6px 9px;}
-QPushButton:hover,QPushButton:focus,QLineEdit:focus {border-color:#8174cd;}
+QPushButton,QLineEdit,QPlainTextEdit,QListWidget,QDoubleSpinBox#mobileRadius {background:@inset;border:1px solid @border;border-radius:9px;padding:6px 9px;}
+QPushButton:hover,QPushButton:focus,QLineEdit:focus,QDoubleSpinBox#mobileRadius:focus {border-color:#8174cd;}
+QDoubleSpinBox#mobileRadius:disabled {color:@muted;background:@track;}
 QPushButton:pressed {background:@track;}
 QPushButton#bluetoothCard,QPushButton#softwareCard {background:@surface;border-radius:20px;padding:0;}
 QPushButton#bluetoothCard {border:1px solid #8984bc;} QPushButton#softwareCard {border:1px solid #79a8a9;}

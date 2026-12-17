@@ -3,12 +3,11 @@ import Foundation
 import HostSession
 import ScenarioKit
 
-/// P0 实验后端：通过单个持续运行的本地 Python 辅助进程控制用户已信任的 USB 真机。
+/// 通过持久原生辅助进程控制已信任的 USB 或 Wi-Fi 真机。
 /// 每个实例固定一台设备，不自动发现、配对、切换设备或重发旧定位命令。
 /// 辅助进程的成功回执只说明开发定位接口已返回，不表示真机或第三方 App 实际位置改变。
 public actor ModernLocationBackend: LocationBackend {
-    private var pythonURL: URL
-    private var scriptURL: URL?
+    private var executable: URL
     private let transport: String
     private let didDisconnect: @Sendable () -> Void
     private var boundDeviceID: String?
@@ -18,24 +17,14 @@ public actor ModernLocationBackend: LocationBackend {
     private var hasActivePoint = false
     private var requiresClear = false
 
-    /// 配置本地辅助进程，不访问设备或启动进程。
+    /// 使用本机 C++ 定位程序，配置时不访问设备。
     /// - Parameters:
-    ///   - pythonURL: 用户选择的本地 Python 可执行文件 URL。
-    ///   - scriptURL: 随 App 提供的现代后端 Python 脚本文件 URL。
-    ///   - didDisconnect: 已有设点未清除且观察到非预期通信中断时调用的回调；不在主 actor 调用。
-    public init(pythonURL: URL, scriptURL: URL,
-                didDisconnect: @escaping @Sendable () -> Void = {}) {
-        self.transport = "USB"
-        self.pythonURL = pythonURL
-        self.scriptURL = scriptURL
-        self.didDisconnect = didDisconnect
-    }
-
-    /// 发布包直接运行冻结的客户端，无需目标 Mac 安装 Python 或 Xcode。
+    ///   - executable: DeviceLocation 的本地可执行文件。
+    ///   - transport: 固定 USB 或 Wi-Fi，缺省时优先 USB。
+    ///   - didDisconnect: 活动会话意外断开时由后台通知宿主。
     public init(executable: URL, transport: CoreDeviceLocationBackend.Transport?,
                 didDisconnect: @escaping @Sendable () -> Void = {}) {
-        self.pythonURL = executable
-        self.scriptURL = nil
+        self.executable = executable
         self.transport = transport.map { $0 == .usb ? "USB" : "Network" } ?? "auto"
         self.didDisconnect = didDisconnect
     }
@@ -57,15 +46,13 @@ public actor ModernLocationBackend: LocationBackend {
 
     /// 更新未来启动辅助进程使用的文件路径；不替换正在运行的进程、不重发命令。
     /// - Parameters:
-    ///   - pythonURL: 新的本地 Python 可执行文件 URL。
-    ///   - scriptURL: 新的本地辅助脚本文件 URL。
+    ///   - executable: 新的本地 C++ 可执行文件 URL。
     /// - Throws: 有命令执行中、文件路径无效或调用取消。
-    public func updatePaths(pythonURL: URL, scriptURL: URL) async throws {
+    public func updateExecutable(executable: URL) async throws {
         try Task.checkCancellation()
         guard !busy else { throw ModernError.busy }
-        try Self.validatePaths(pythonURL: pythonURL, scriptURL: scriptURL)
-        self.pythonURL = pythonURL
-        self.scriptURL = scriptURL
+        try Self.validatePaths(executable: executable)
+        self.executable = executable
     }
 
     /// 向指定设备发送一次定点命令并等待匹配的回执。
@@ -102,10 +89,12 @@ public actor ModernLocationBackend: LocationBackend {
             let current = try await readyWorker(deviceID: deviceID)
             try Task.checkCancellation()
             // 在一次写操作后即使失败也可能已有部分数据到达子进程，不再视为预检失败。
-            let data = try JSONEncoder().encode(request)
+            var outbound = request
+            outbound.expires = Int64(Date().timeIntervalSince1970 * 1000) + 15_000
+            let data = try JSONEncoder().encode(outbound)
             attemptedWrite = true
             try current.writeLine(data)
-            // Python 自身的 DVT 调用有 15 秒上限，为其错误回执留出额外时间。
+            // 写入成功后等待匹配的回执，超时按未知结果处理。
             let receipt = try await waitForEvent(from: current, timeout: .seconds(20))
             guard receipt.event == "receipt", receipt.requestID == request.requestID,
                   receipt.deviceID == deviceID, receipt.command == request.command else {
@@ -158,14 +147,14 @@ public actor ModernLocationBackend: LocationBackend {
             }
             retiringWorker = nil
         }
-        try Self.validatePaths(pythonURL: pythonURL, scriptURL: scriptURL)
+        try Self.validatePaths(executable: executable)
         let id = UUID()
-        let current = try Worker(id: id, pythonURL: pythonURL, scriptURL: scriptURL,
+        let current = try Worker(id: id, executable: executable,
                                  deviceID: deviceID, transport: transport) { [weak self] in
             Task { await self?.workerDisconnected(id) }
         }
         worker = current
-        let ready = try await waitForEvent(from: current, timeout: .seconds(scriptURL == nil ? 300 : 90))
+        let ready = try await waitForEvent(from: current, timeout: .seconds(300))
         guard ready.event == "ready", ready.deviceID == deviceID,
               let version = ready.productVersion, !version.isEmpty else {
             throw ModernError.protocolFailure
@@ -211,18 +200,12 @@ public actor ModernLocationBackend: LocationBackend {
         if notify { didDisconnect() }
     }
 
-    /// 只接受已存在的本地可执行文件和可读普通脚本文件，不经 shell 解释。
-    private static func validatePaths(pythonURL: URL, scriptURL: URL?) throws {
+    /// 只接受已存在的本地可执行文件，不经 shell 解释。
+    private static func validatePaths(executable: URL) throws {
         var isDirectory: ObjCBool = false
-        guard pythonURL.isFileURL,
-              FileManager.default.fileExists(atPath: pythonURL.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue, FileManager.default.isExecutableFile(atPath: pythonURL.path) else { throw ModernError.invalidPaths }
-        guard let scriptURL else { return }
-        guard scriptURL.isFileURL,
-              FileManager.default.fileExists(atPath: scriptURL.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue, FileManager.default.isReadableFile(atPath: scriptURL.path) else {
-            throw ModernError.invalidPaths
-        }
+        guard executable.isFileURL,
+              FileManager.default.fileExists(atPath: executable.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue, FileManager.default.isExecutableFile(atPath: executable.path) else { throw ModernError.invalidPaths }
     }
 
     /// 允许 Apple UDID 常见的两种十六进制标识格式，不接受命令行选项或其他字符。
@@ -231,9 +214,11 @@ public actor ModernLocationBackend: LocationBackend {
                     options: .regularExpression) == value.startIndex..<value.endIndex
     }
 
-    /// Swift 到 Python 的单条 JSONL 请求；每次生成独立 requestID 以避免误用旧回执。
+    /// Swift 到 C++ 的单条 JSONL 请求；每次生成独立 requestID 以避免误用旧回执。
     private struct Request: Encodable {
         let requestID = UUID().uuidString
+        /// Unix 毫秒时间戳，在完成设备准备、即将写入管道时确定。
+        var expires: Int64 = 0
         let command: String
         let latitude: Double?
         let longitude: Double?
@@ -245,7 +230,7 @@ public actor ModernLocationBackend: LocationBackend {
         }
     }
 
-    /// Python 辅助进程的结构化事件；不同 event 类型允许字段缺失，调用方核对必需字段。
+    /// C++ 辅助进程的结构化事件；不同 event 类型允许字段缺失，调用方核对必需字段。
     private struct Event: Decodable {
         let event: String
         let requestID: String?
@@ -271,15 +256,14 @@ public actor ModernLocationBackend: LocationBackend {
         private var shuttingDown = false
         private let onDisconnect: @Sendable () -> Void
 
-        /// 启动指定 Python 文件及固定参数；不传递可能重定向 USB 查询的环境变量。
-        init(id: UUID, pythonURL: URL, scriptURL: URL?, deviceID: String, transport: String,
+        /// 启动指定定位程序及固定参数；不传递可能重定向 USB 查询的环境变量。
+        init(id: UUID, executable: URL, deviceID: String, transport: String,
              onDisconnect: @escaping @Sendable () -> Void) throws {
             self.id = id
             self.onDisconnect = onDisconnect
-            process.executableURL = pythonURL
-            process.arguments = scriptURL.map { [$0.path, "--udid", deviceID] } ?? ["--udid", deviceID, "--transport", transport]
-            process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C",
-                                   "PYTHONUNBUFFERED": "1", "PYTHONNOUSERSITE": "1"]
+            process.executableURL = executable
+            process.arguments = ["--udid", deviceID, "--transport", transport]
+            process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin", "LC_ALL": "C"]
             process.standardInput = input
             process.standardOutput = output
             process.standardError = diagnostics
@@ -437,7 +421,7 @@ public actor ModernLocationBackend: LocationBackend {
             switch self {
             case .busy: return "该设备仍有命令执行中。"
             case .invalidDevice: return "设备 UDID 格式无效或与本会话目标不一致。"
-            case .invalidPaths: return "请确认 Python 可执行文件及现代后端脚本已正确配置。"
+            case .invalidPaths: return "请确认已选择可执行的 DeviceLocation。"
             case .disconnected: return "辅助进程连接已中断，无法确认设备位置状态。"
             case .oldProcessRunning: return "旧辅助进程尚未退出，请稍后重试清除。"
             case .timeout: return "等待辅助进程回执超时，无法确认设备位置状态。"

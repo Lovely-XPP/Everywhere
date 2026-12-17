@@ -37,7 +37,7 @@ class Desktop final : public QMainWindow {
     QTimer timer;
     bool busy = false, scanning = false, closing = false, pairing = false;
     int epoch = 0;
-    QString mode = "software", preferred, lastScan;
+    QString mode = "software", preferred, lastScan, codeDevice;
     QJsonArray rows;
     QHash<QString, QJsonObject> catalog;
     QStackedWidget *stack, *tabs;

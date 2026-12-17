@@ -16,7 +16,7 @@ final class IAP2LocationSession: ObservableObject {
     @Published private(set) var identified = false
     private var reportedTarget = ""
     var phoneReport: IAP2ConnectionReport {
-        IAP2ConnectionReport(target: reportedTarget, authenticated: authenticated, message: status)
+        IAP2ConnectionReport(target: reportedTarget, authenticated: identified && authenticated && !reconnecting, message: status)
     }
     func shareStatus(_ enabled: Bool) {
         sharingError = nil
@@ -36,9 +36,11 @@ final class IAP2LocationSession: ObservableObject {
     private var process: Process?
     @Published private(set) var stopping = false
     private var restoring = false
-    private var timedOut = false
+    private var timeoutMessage: String?
     private var acknowledged = false
     private var watchdog: Task<Void, Never>?
+    private var pointTimeout: Task<Void, Never>?
+    private var onPointAccepted: (() -> Void)?
 
     private let pairedDevices: @Sendable () -> [String: String]
 
@@ -113,13 +115,15 @@ final class IAP2LocationSession: ObservableObject {
     }
 
     /// 捕获确认时的目标、进程和重连代次，失效连接上的确认不再执行。
-    func preparePointSend(_ point: GeoPoint, jitter: Bool, radiusMeters: Double = 2) -> (() -> Void)? {
+    /// 仅在当前客户端接受 WGS 84 选点后在主线程调用一次 onAccepted，不代表手机已采用该位置。
+    func preparePointSend(_ point: GeoPoint, jitter: Bool, radiusMeters: Double = 2,
+                          onAccepted: (() -> Void)? = nil) -> (() -> Void)? {
         guard (0...20_015_114).contains(radiusMeters), readyToSend, let connection = process else { return nil }
         let target = address
         let revision = generation
         return {
             guard self.address == target, self.process === connection, self.generation == revision else { return }
-            self.updatePoint(point, jitter: jitter, radiusMeters: radiusMeters)
+            self.updatePoint(point, jitter: jitter, radiusMeters: radiusMeters, onAccepted: onAccepted)
         }
     }
 
@@ -146,9 +150,6 @@ final class IAP2LocationSession: ObservableObject {
         client.executableURL = executable
         client.arguments = Self.arguments(address: address, bridge: bridge, helper: provider)
         client.currentDirectoryURL = helpers
-        var environment = ProcessInfo.processInfo.environment
-        environment["PYTHONUNBUFFERED"] = "1"
-        client.environment = environment
         let input = Pipe()
         client.standardInput = input.fileHandleForReading
         let output = Pipe()
@@ -168,13 +169,13 @@ final class IAP2LocationSession: ObservableObject {
         running = true
         acknowledged = false
         stopping = false
-        timedOut = false
+        timeoutMessage = nil
         restoring = false
         status = "正在建立 iAP2 蓝牙会话…"
         watchdog = Task {
             do { try await Task.sleep(for: .seconds(220)) } catch { return }
             if self.process === client, !self.stopping {
-                self.timedOut = true
+                self.timeoutMessage = "等待 iPhone 完成握手或认证超时，会话已结束。"
                 self.stop()
             }
         }
@@ -191,14 +192,17 @@ final class IAP2LocationSession: ObservableObject {
                             authenticated = false
                             identified = false
                             acknowledgedPoint = nil
-                            updatingPoint = false
+                            finishPointUpdate()
                             reconnecting = true
                             generation = record["generation"] as? Int ?? generation + 1
                             needsResume = record["needs_confirmation"] as? Bool ?? true
                             watchdog?.cancel()
                             watchdog = nil
-                            status = "连接中断，等待 " + String(record["delay"] as? Int ?? 2)
-                                + " 秒后重连同一台 iPhone（第 " + String(generation) + "/2 次）。"
+                            let reason = (record["detail"] as? String).map {
+                                Self.failureMessage(type: record["type"] as? String, detail: $0, stage: status, retrying: true)
+                            } ?? "蓝牙连接中断"
+                            let delay = record["delay"] as? Int ?? 2
+                            status = "\(reason) · \(delay) 秒后重试同一台 iPhone（第 \(generation)/2 次）"
                         case "reconnected":
                             reconnecting = false
                             needsResume = record["needs_confirmation"] as? Bool ?? true
@@ -206,6 +210,8 @@ final class IAP2LocationSession: ObservableObject {
                         case "bluetooth_stage":
                             switch record["stage"] as? String {
                             case "baseband": status = "正在连接 iPhone，如系统提示配对，请在 Mac 和 iPhone 上确认。"
+                            case "cache": status = "正在打开这台 iPhone 保存的 iAP2 通道"
+                            case "refresh": status = "已保存的通道不可用，正在重新查询 iAP2 服务"
                             case "discovery": status = "经典蓝牙已连接，正在查询 iAP2 服务"
                             case "open": status = "已查询到 iAP2 服务，正在打开 RFCOMM"
                             default: break
@@ -221,19 +227,20 @@ final class IAP2LocationSession: ObservableObject {
                             status = failure ?? "iAP2 会话失败"
                         case "authentication_succeeded":
                             authenticated = true
-                            status = "iAP2 已连接 · 配件认证通过"
+                            status = identified ? "iAP2 已连接 · 配件认证通过" : "配件认证通过，等待 iPhone 识别"
                         case "location_requested":
                             let sentences = (record["sentences"] as? [Int])?.compactMap { [1: "GGA", 2: "RMC"][$0] }
-                            if requestedPoint == nil {
-                                status = "iPhone 已订阅位置，可发送地图选点"
-                            } else if sentences?.isEmpty == true {
+                            if sentences?.isEmpty == true {
                                 status = "收到位置请求，但未订阅支持的 GGA 或 RMC · 等待下一次订阅"
+                            } else if requestedPoint == nil && readyToSend {
+                                status = "iPhone 已订阅位置，可发送地图选点"
                             } else {
                                 status = "iPhone 已请求位置" + (sentences.map { " · " + $0.joined(separator: "、") } ?? "")
                             }
                         case "location_stopped": status = "iPhone 已暂停位置订阅 · 蓝牙会话保持连接"
                         case "target_updated":
-                            updatingPoint = false
+                            guard updatingPoint else { continue }
+                            finishPointUpdate(accepted: true)
                             needsResume = false
                             status = "客户端已更新选点，等待新坐标的链路回执"
                         case "location_link_acknowledged":
@@ -260,7 +267,7 @@ final class IAP2LocationSession: ObservableObject {
             watchdog = nil
             let last = status
             authenticated = false
-            if timedOut { status = "等待 iPhone 完成握手或认证超时，会话已结束。" }
+            if let timeoutMessage { status = timeoutMessage }
             else if let failure { status = failure }
             else if !stopping && client.terminationStatus != 0 { status = "客户端退出（\(client.terminationStatus)），最后阶段 · " + last }
             else if restoring { status = "配件位置输出已结束。请在 iPhone 地图点“我的位置”，核对新的定位样本。" }
@@ -270,7 +277,7 @@ final class IAP2LocationSession: ObservableObject {
             try? commandInput?.close()
             commandInput = nil
             requestedPoint = nil
-            updatingPoint = false
+            finishPointUpdate()
             acknowledgedPoint = nil
             process = nil
             reconnecting = false
@@ -279,23 +286,40 @@ final class IAP2LocationSession: ObservableObject {
         }
     }
 
+    /// 结束等待客户端回执。断开或取消时丢弃待写入的最近使用记录。
+    private func finishPointUpdate(accepted: Bool = false) {
+        pointTimeout?.cancel()
+        pointTimeout = nil
+        let completion = onPointAccepted
+        onPointAccepted = nil
+        updatingPoint = false
+        if accepted { completion?() }
+    }
+
     /// 向当前发送会话提交新坐标。每次只允许一个待处理命令，主机管道内只有一行短消息。
-    private func updatePoint(_ point: GeoPoint, jitter: Bool, radiusMeters: Double) {
+    private func updatePoint(_ point: GeoPoint, jitter: Bool, radiusMeters: Double, onAccepted: (() -> Void)?) {
         guard readyToSend, let commandInput else { return }
         do {
             var line = try JSONSerialization.data(withJSONObject: ["latitude": point.latitude, "longitude": point.longitude, "generation": generation, "jitter": jitter, "jitter_radius": radiusMeters])
             line.append(10)
             try commandInput.write(contentsOf: line)
             requestedPoint = point
+            onPointAccepted = onAccepted
             updatingPoint = true
             status = "已提交地图选点，等待客户端处理"
+            pointTimeout = Task {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard updatingPoint, !stopping else { return }
+                timeoutMessage = "等待客户端回执超时，定位结果未知，请在 iPhone 核对。"
+                stop()
+            }
         } catch {
             status = "无法更新当前会话的坐标，请停止后重新发送。"
         }
     }
 
-    /// 转换内置客户端和桥的故障报告。外部认证程序的原始输出仅用于分类。
-    static func failureMessage(type: String?, detail: String?, stage: String) -> String {
+    /// 转换内置客户端和桥的故障报告。自动重试期间保留故障阶段和系统错误码，省略手动重试提示。
+    static func failureMessage(type: String?, detail: String?, stage: String, retrying: Bool = false) -> String {
         let reason = detail ?? ""
         if ["EW_BASEBAND_ERROR ", "EW_SDP_ERROR ", "EW_OPEN_ERROR "].contains(where: reason.hasPrefix) {
             let fields = reason.split(separator: " ").dropFirst().map { $0.split(separator: "=", maxSplits: 1) }
@@ -303,8 +327,17 @@ final class IAP2LocationSession: ObservableObject {
                 fields.first(where: { $0.count == 2 && $0[0] == key }).map { String($0[1]) }
             }
             if let code = value("status"), code.range(of: "^0x[0-9a-f]{8}$", options: .regularExpression) != nil {
+                if retrying {
+                    if reason.hasPrefix("EW_BASEBAND_ERROR ") { return "经典蓝牙连接失败（\(code)）" }
+                    if reason.hasPrefix("EW_SDP_ERROR ") { return "查询 iAP2 服务失败（\(code)）" }
+                    return "RFCOMM 通道打开失败（\(code)）"
+                }
                 if reason.hasPrefix("EW_BASEBAND_ERROR ") { return "经典蓝牙链路未建立（" + code + "），请在 iPhone 打开「设置 → 蓝牙」，确认 Mac 配对记录仍在后重试。" }
-                if reason.hasPrefix("EW_SDP_ERROR ") { return "查询 iPhone 蓝牙服务失败（" + code + "）。请解锁手机后重试。" }
+                if reason.hasPrefix("EW_SDP_ERROR ") {
+                    if code == "0xe00002e2" { return "查询 iAP2 服务的权限被拒绝（\(code)）。请检查 Mac 蓝牙权限。" }
+                    let cause = code == "0xe00002d6" ? "超时" : "失败"
+                    return "查询 iAP2 服务\(cause)（\(code)）。请解锁 iPhone 并保持在 Mac 附近后重试。"
+                }
                 if let channel = value("channel").flatMap(Int.init), (1...30).contains(channel) {
                     let source = value("record") == "live" ? "本次查询" : "缓存"
                     let summary = "RFCOMM 通道 " + String(channel) + "（" + source + "，" + code + "）"
@@ -323,7 +356,7 @@ final class IAP2LocationSession: ObservableObject {
         case "Bluetooth target unavailable": return "无法打开所选设备，请重新搜索 iPhone。"
         case "Selected device is not paired": return "所选 iPhone 尚未完成经典蓝牙配对，请核对两端的系统配对状态。"
         case "Bluetooth service discovery failed": return "蓝牙服务查询失败，请解锁手机、靠近 Mac 后重新检测。"
-        case "iAP2 service unavailable": return "手机已配对，但本次查询未发现 iAP2 服务。可解锁手机后重新检测，或切换到软件模拟模式。"
+        case "iAP2 service unavailable": return "本次查询未发现 iAP2 服务。请解锁 iPhone，打开「设置 → 蓝牙」并核对 Mac 的配对记录后重新检测。"
         case "RFCOMM open failed": return "已发现 iAP2 服务，但 RFCOMM 通道未能打开。"
         case "Accessory authentication required; no credential configured": return "iPhone 已要求配件认证，当前未选择认证程序。"
         case "Authentication provider: 本机签名身份与内置证书不匹配。": return "本机签名身份与内置证书不匹配。"
@@ -338,6 +371,8 @@ final class IAP2LocationSession: ObservableObject {
             if ["IncompleteReadError", "BrokenPipeError", "EOFError", "ConnectionError"].contains(type ?? "") {
                 return "蓝牙通道在会话中断开 · " + stage
             }
+            // 仅内置客户端生成的已分类错误可直接展示，不透传系统日志或外部认证工具输出。
+            if type == "IAP2Error", !reason.isEmpty, !reason.hasPrefix("EW_") { return reason }
             return "iAP2 会话失败（" + (type ?? "未知错误") + "）· " + stage
         }
     }
@@ -361,8 +396,9 @@ final class IAP2LocationSession: ObservableObject {
     func stop() {
         guard let client = process, client.isRunning, !stopping else { return }
         stopping = true
+        finishPointUpdate()
         authenticated = false
-        status = restoring ? "正在停止配件位置输出…" : "正在结束 iAP2 会话…"
+        status = timeoutMessage ?? (restoring ? "正在停止配件位置输出…" : "正在结束 iAP2 会话…")
         if restoring {
             try? commandInput?.close()
             commandInput = nil

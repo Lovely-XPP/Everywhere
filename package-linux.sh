@@ -1,5 +1,5 @@
 #!/bin/sh
-# 仅发布 Linux x64 C++ Qt Release。Python 用于构建脚本及独立设备服务。
+# 仅发布 Linux x64 C++ Qt Release。Python 仅用于打包脚本。
 set -eu
 umask 077
 root=$(cd "$(dirname "$0")" && pwd -P)

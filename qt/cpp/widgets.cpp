@@ -178,6 +178,16 @@ QScrollArea *scrollPage(QWidget *page) {
     scroll->viewport()->setAutoFillBackground(false);
     return scroll;
 }
+int visibleInputHeight(const QWidget *window) {
+    auto keyboard = QGuiApplication::inputMethod();
+    if (!keyboard->isVisible()) return window->height();
+    const auto keys = keyboard->keyboardRectangle();
+    if (keys.isEmpty()) return window->height() / 2;
+    // 部分 Android Qt 版本返回物理像素。只有宽度匹配物理窗口时才换算，避免重复缩放。
+    const qreal ratio = window->devicePixelRatioF();
+    const bool physical = keys.width() > window->width() + 1 && qAbs(keys.width() / ratio - window->width()) <= 1;
+    return qBound(0, qRound(keys.top() / (physical ? ratio : 1.)), window->height());
+}
 Panel group(QVBoxLayout *parent, const QString &title) {
     auto frame = new QFrame;
     frame->setObjectName("panel");
@@ -296,10 +306,10 @@ void Destination::paintEvent(QPaintEvent *) {
     p.drawEllipse(c, 3., 3.);
 }
 
-JitterSettings::JitterSettings(QSettings &settings) {
+JitterSettings::JitterSettings(QSettings &settings, bool mobile) {
     auto box = column(this, 0, 10);
     toggle = new Switch("精度随机抖动");
-    toggle->setMinimumHeight(24);
+    toggle->setMinimumHeight(mobile ? 42 : 24);
     toggle->setMinimumWidth(toggle->fontMetrics().horizontalAdvance(toggle->text()) + 44);
     toggle->setChecked(settings.value("iap2/jitterEnabled", false).toBool());
     radius = new QDoubleSpinBox;
@@ -311,8 +321,6 @@ JitterSettings::JitterSettings(QSettings &settings) {
     bool ok;
     auto v = settings.value("iap2/jitterRadiusMeters", 2.).toDouble(&ok);
     radius->setValue(ok && v >= 0 && v <= radius->maximum() ? v : 2.);
-    radius->setEnabled(toggle->isChecked());
-    connect(toggle, &QCheckBox::toggled, radius, &QWidget::setEnabled);
     connect(toggle, &QCheckBox::toggled, &settings,
             [&settings](bool on) { settings.setValue("iap2/jitterEnabled", on); });
     connect(radius, &QDoubleSpinBox::valueChanged, &settings,
@@ -322,7 +330,32 @@ JitterSettings::JitterSettings(QSettings &settings) {
     box->addLayout(row);
     row->addWidget(label("抖动半径"));
     row->addStretch();
-    row->addWidget(radius);
+    QWidget *editor = radius;
+    if (mobile) {
+        // 触屏使用独立的加减按钮，步长、范围和手动输入仍由同一个数值框管理。
+        editor = new QWidget;
+        auto controls = new QHBoxLayout(editor);
+        controls->setContentsMargins(0, 0, 0, 0);
+        controls->setSpacing(6);
+        auto stepButton = [this](int delta) {
+            auto step = button(delta > 0 ? "+" : "−", [this, delta] { radius->stepBy(delta); }, {}, "secondary");
+            step->setAccessibleName(delta > 0 ? "增大抖动半径" : "减小抖动半径");
+            step->setFixedSize(40, 42);
+            return step;
+        };
+        radius->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        radius->setObjectName("mobileRadius");
+        radius->setAlignment(Qt::AlignCenter);
+        radius->setMinimumHeight(42);
+        radius->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        editor->setMaximumWidth(214);
+        controls->addWidget(stepButton(-1));
+        controls->addWidget(radius, 1);
+        controls->addWidget(stepButton(1));
+    }
+    row->addWidget(editor, mobile ? 1 : 0);
+    editor->setEnabled(toggle->isChecked());
+    connect(toggle, &QCheckBox::toggled, editor, &QWidget::setEnabled);
     setToolTip("下次发送位置时生效；关闭后发送原选点。");
 }
 
@@ -472,17 +505,19 @@ void Dropdown::paintEvent(QPaintEvent *) {
     drawSymbol(p, QRectF(width() - 23, (height() - 12) / 2., 12, 12), opened ? "up" : "down",
                active ? accent : muted);
     int w = qMax(0, width() - 73);
+    const auto text = currentText().isEmpty() ? placeholderText() : currentText();
     auto f = font();
     f.setPixelSize(11);
     p.setFont(f);
     p.setPen(muted);
-    p.drawText(QRect(44, 4, w, 17), Qt::AlignVCenter,
-               p.fontMetrics().elidedText(accessibleName(), Qt::ElideRight, w));
+    // 没有选中项和占位内容时，标题单独居中，不保留第二行。
+    const QRect title = text.isEmpty() ? QRect(44, 0, w, height()) : QRect(44, 4, w, 17);
+    p.drawText(title, Qt::AlignVCenter, p.fontMetrics().elidedText(accessibleName(), Qt::ElideRight, w));
+    if (text.isEmpty()) return;
     f.setPixelSize(13);
     f.setWeight(QFont::DemiBold);
     p.setFont(f);
     p.setPen(currentIndex() >= 0 ? QColor(dark() ? "#f2f1fa" : "#28253a") : muted);
-    auto text = currentText().isEmpty() ? placeholderText() : currentText();
     p.drawText(QRect(44, 21, w, 20), Qt::AlignVCenter, p.fontMetrics().elidedText(text, Qt::ElideMiddle, w));
 }
 

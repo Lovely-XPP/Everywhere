@@ -1,6 +1,6 @@
 <h1 align="center">
   <img src="swift/Host/MacApp/VirtualLocation.png" width="112" height="112" alt="Everywhere app icon"><br>
-  Everywhere 1.0.0
+  Everywhere 1.0.1
 </h1>
 
 <p align="center">Pick a point on your macOS, Windows, or Linux desktop to simulate an iPhone or iPad’s location.</p>
@@ -66,7 +66,7 @@ In Bluetooth receiver mode, **Clear Bluetooth location** removes the marker from
 
 ## Choose a Mac mode and a map location
 
-At startup, choose **Bluetooth accessory** or **Software simulation**. Software simulation lists devices found over USB and Wi-Fi. Select the target from that list. The packaged Mac app includes its own Python runtime and developer location service, so the bundled backend can set, change, and clear a location without Xcode on the target Mac. After ending the session, use the control on the right to return to mode selection.
+At startup, choose **Bluetooth accessory** or **Software simulation**. Software simulation lists devices found over USB and Wi-Fi. Select the target from that list. The Mac app bundles native C++ location and iAP2 helpers. If the developer service is unavailable, the Mac can try Xcode for the same device and transport. After ending the session, use the control on the right to return to mode selection.
 
 In the Swift apps, choose **GCJ-02** for a mainland China basemap that uses that coordinate system. Everywhere converts map selections back to WGS 84. Choose **WGS 84** for a native WGS 84 basemap. Manual entries, saved places, and coordinates sent to the device use WGS 84.
 
@@ -74,7 +74,7 @@ The map fills the workspace behind two translucent panels. Select the upper-left
 
 **Send a point.** On Mac, iPhone, and iPad, sending a new or replacement point opens the Location Services instructions. Tap **I understand** (我已知晓) to send the command or **Cancel** to return to the map.
 
-**Connect a new device.** Unlock the iPhone, connect it to the Mac with a USB data cable, and select it under **Devices**. For wireless use, choose **Trust device and enable Wi-Fi**, then confirm trust on the phone. With both devices on the same LAN, unplug the cable and wait for the same device to appear over Wi-Fi. Enable Developer Mode when prompted. Preparing a matching developer image for the first time may require internet access. On iOS 17.0–17.3, a standalone tunnel also requires an existing RemotePairing record. On 17.4 and later, setup can begin over a trusted USB connection.
+**Connect a new device.** Unlock the iPhone, connect it to the Mac with a USB data cable, and select it under **Devices**. For wireless use, choose **Trust device and enable Wi-Fi**, then confirm trust on the phone. With both devices on the same LAN, unplug the cable and wait for the same device to appear over Wi-Fi. Enable Developer Mode when prompted. Preparing a matching developer image for the first time may require internet access. The native CoreDeviceProxy path targets iOS 17.4 and later. On 17.0–17.3 the Mac can try Xcode. Device compatibility requires separate verification.
 
 ## Bluetooth accessory location with iAP2 (experimental)
 
@@ -88,7 +88,7 @@ Transmission pauses while the phone suspends its subscription and resumes when i
 
 To monitor the session from the phone, open **Connection settings → Bluetooth → Phone scans Mac** and select the Mac running iAP2. An encrypted, read-only Bluetooth service reports the target, handshake, authentication, failures, and session end. This status channel requires no receiver code.
 
-The app ships with the client, corresponding source, and license. On the build machine, `EVERYWHERE_IAP2_PYTHON` selects a Python 3.11+ interpreter with PyInstaller 6 installed. The packaged client includes its runtime. See the [iAP2 client notes](swift/Host/IAP2Client/README.md).
+The app ships with the client, corresponding source, and license. See the [iAP2 client notes](swift/Host/IAP2Client/README.md).
 
 ## Direct Bluetooth connection to the mobile app
 
@@ -105,7 +105,7 @@ The code applies to one receiving session. The first Mac to authenticate control
 
 To check BLE delivery, send A and then B, confirm each marker on the phone, and clear it. For comparison with system location, bring the phone app to the foreground and start monitoring. Diagnostics shows the distance from the fresh system sample to the Bluetooth marker, along with horizontal accuracy. The Mac packaging script adds the Bluetooth permission description to the app.
 
-The Qt desktop app offers both WGS 84 and GCJ-02. Both choices use the same WGS 84 coordinates on OpenStreetMap, so selecting the same pixel yields the same location. Custom XYZ layers should also align with WGS 84.
+The Qt desktop app uses WGS 84 for OpenStreetMap. For custom HTTPS XYZ layers, choose the provider’s datum, WGS 84 or GCJ-02. The map converts taps and markers at the display boundary. Search results, manual entries, saved places, and device coordinates use WGS 84. Check older favorites saved on offset layers.
 
 In the Swift apps, if map landmarks appear offset from known WGS 84 coordinates, select GCJ-02 in the layer menu and pick the point again. WGS 84 is the default. Map taps and search results use the selected basemap conversion. Older favorites have no coordinate-source metadata, so reselect any saved with the wrong setting.
 
@@ -118,11 +118,11 @@ In the Swift apps, if map landmarks appear offset from known WGS 84 coordinates,
 | `swift/Sources/MacHost/` | Mac entry point. `Console/` manages the UI, `Devices/` discovers devices, `Remote/` handles remote connections, and `Bluetooth/` contains BLE and iAP2 support. |
 | `swift/Host/` | iAP2 client, Bluetooth bridge, software simulation backend, packaging and iOS signing tools. |
 | `swift/Apps/`, `swift/Tests/` | iOS apps, standalone diagnostics project, and module tests. |
-| `qt/` | C++ Qt console for desktop and Android, device service, Bluetooth bridges, PySide6 reference UI, and tests. See the [Qt build guide (Chinese)](qt/README.md). |
+| `qt/` | C++ Qt console for desktop and Android, device service, Bluetooth bridges, and tests. See the [Qt build guide (Chinese)](qt/README.md). |
 
 ## Export the IPA and Mac app
 
-The build machine needs full Xcode with the iPhoneOS SDK, Python 3.11+, and PyInstaller 6.x. The software location backend pins `pymobiledevice3==11.62.0`. The app ships both Python helpers. An ad hoc build can reuse the software location helper from the latest complete export if its signature is valid and its source, dependency declarations, scripts, and CPU architecture match. Selecting an interpreter explicitly forces a rebuild. The first build installs dependencies into dedicated environments under `Build/`. To use prepared interpreters, set `EVERYWHERE_IAP2_PYTHON` and `EVERYWHERE_PORTABLE_PYTHON`. The Mac app contains the readable accessory key. The iOS distribution signing materials stay on the build machine.
+Apple builds require full Xcode. The Mac helpers also require CMake 3.22+, an official Qt 6.8+ macOS kit and static OpenSSL 3 libraries. Set `QT_ROOT_DIR` and `OPENSSL_ROOT_DIR` to override discovery. The Mac app ships with a readable accessory key. The iOS signing script uses Python on the build host only. Distribution signing materials stay on that host.
 
 Run from the repository root:
 
@@ -134,7 +134,7 @@ Use `./package.sh --mac-only` or `./package.sh --ios-only` for a single platform
 
 For iOS distribution, place a P12 certificate and matching provisioning profile in `asset/ios-signing/`. The script reads `EVERYWHERE_IOS_P12_PASSWORD`, then the local `p12-password` file, and otherwise prompts in the terminal. The signed `Everywhere.ipa` uses the app identifier authorized by the profile. The original is `Everywhere-unsigned.ipa`. An unsigned IPA can also be exported when the signing directory is absent.
 
-Mac builds default to the host architecture. To target a different architecture, set `EVERYWHERE_MAC_ARCH` to `arm64` or `x86_64` and point `EVERYWHERE_IAP2_PYTHON` and `EVERYWHERE_PORTABLE_PYTHON` at matching Python environments. The host must be able to run the target binaries. Packaging extracts the ZIP and checks the app version, signature, executable architectures and helper runtime.
+Mac builds default to the host architecture. To target a different architecture, set `EVERYWHERE_MAC_ARCH` to `arm64` or `x86_64` and provide Qt and OpenSSL for that architecture. The host must be able to run the target binaries. Packaging extracts the ZIP and checks the app version, signature, executable architectures and helper runtime.
 
 The Mac app uses ad hoc signing by default. To use an existing self-signed code-signing identity, supply its Keychain name or fingerprint. The optional path sets the parent export directory.
 
@@ -150,9 +150,9 @@ If a build already running in a sandbox reports `sandbox_apply: Operation not pe
 
 | Entry point | Use |
 | --- | --- |
-| [Swift package](swift/Package.swift) | Open in Xcode, choose `MacHost` and **My Mac**, or use SwiftPM below. The minimum macOS deployment target is 14. |
+| [Swift package](swift/Package.swift) | Open in Xcode, choose `MacHost` and **My Mac**, or use SwiftPM below. MacHost targets macOS 14.0. The packaged app also requires the minimum OS of its Qt frameworks, which is 14.4 for the local Qt 6.12.1 kit. |
 | [Everywhere mobile app](swift/Apps/Mobile/Mobile.xcodeproj) | The iPhone and iPad app for local location monitoring, host connections, and diagnostics. Installing on a physical device requires matching signing and provisioning. |
-| [Modern backend](swift/Host/ModernBackend/README.md) | Set up an external Python environment, install pinned dependencies, prepare a developer device, or debug through the standalone JSONL interface. |
+| [Modern backend](swift/Host/ModernBackend/README.md) | Prepare developer devices and debug the native DeviceLocation helper over JSONL. |
 | [Cross-platform Qt console](qt/README.md) | Desktop connections, platform-specific dependencies, builds, and tests (in Chinese). |
 
 Run these commands from the repository root to keep build caches in a temporary directory. Starting `MacHost` leaves the device location untouched until you send a point.
@@ -196,7 +196,7 @@ Pairing credentials are stored in Keychain. **Forget this Mac** on the phone rem
 
 On Mac, iPhone, and iPad, search and map layers are in the right sidebar. Favorites and recent places are below the destination card. MapKit accepts place names, addresses, and landmarks. Selecting a result moves the map and updates the draft. You can name, rename, remove, or open a favorite from its map marker. The layers menu offers standard and satellite maps.
 
-Each device stores its own favorites and 20 most recently applied distinct locations. Reusing a location moves it to the top. You can clear recent places separately. Browsing the map, selecting a point, and saving favorites all work before connecting to the Mac.
+Swift clients keep 20 distinct recent places locally. Qt desktop and Android clients keep 100. Reusing a place moves it to the top. You can clear recent places separately from favorites. For iAP2, the client records the original point when it accepts the command. Check an independent location sample to confirm the phone’s actual position. You can browse, select a point, and save favorites before connecting to a device.
 
 ### Earlier simulator observations (before per-device binding)
 
@@ -217,13 +217,13 @@ The simulator run also covered map selection, naming a favorite, searching elsew
 | Candidate device | Host setup and selection |
 | --- | --- |
 | Paired USB device visible to Xcode | Under **Devices → Backend**, choose the automatic paired USB backend, refresh, and select the device. Version 16 uses the legacy tools. For version 17 and later, the console checks for Xcode location commands before targeting the UDID. It stops if the version is unknown, pairing is invalid, or the device is no longer visible over USB. |
-| iOS/iPadOS 17.4 or later | The modern USB backend is another option. Trust the device, enable Developer Mode, and confirm developer services are available. Select a Python interpreter with the pinned `pymobiledevice3` and enter the target UDID from Xcode’s device information. |
+| iOS/iPadOS 17.4 or later | The modern USB backend is another option. Trust the device, enable Developer Mode, and confirm developer services are available. Select the DeviceLocation executable and enter the target UDID from Xcode’s device information. |
 | iOS/iPadOS 16.x | Use the legacy USB backend with a matching developer image and the `libimobiledevice` 1.4.0 tools in one installation directory. The console searches `/opt/homebrew/bin` and `/usr/local/bin`. Refresh and confirm the selected device. |
-| Other cases | For 17.0–17.3, try the automatic Xcode USB path. The modern Python USB helper requires 17.4 or later. These are candidate configurations in the code. Compatibility still requires verification on each physical device and OS combination. |
+| Other cases | For 17.0–17.3, try the automatic Xcode USB path. Windows and Linux currently lack a standalone RemotePairing path for those versions. These are candidate configurations in the code. Compatibility still requires verification on each physical device and OS combination. |
 
 Select a point or enter decimal coordinates, check the target, and apply the draft. To move, submit a new draft. When finished, clear the location, keep the device connected, and inspect subsequent samples. If the host loses power or the device disconnects, reconnect and explicitly clear the same target. After restarting the console, use the most recent clear result and fresh samples to determine whether the location recovered.
 
-The desktop and mobile clients share one session per device. If the same coordinates are submitted within two seconds of an acknowledgment, the console reuses that acknowledgment. After two seconds you can resend. Clear an unknown session after a disconnect before applying another point. The modern USB helper retries once on a connection error or timeout before it first becomes ready. It releases the channel and rechecks the USB identity before retrying. The combined wait is at most 75 seconds.
+The desktop and mobile clients share one session per device. If the same coordinates are submitted within two seconds of an acknowledgment, the console reuses that acknowledgment. After two seconds you can resend. Clear an unknown session after a disconnect before applying another point. MacHost waits up to 300 seconds for the native helper to become ready. Check the device and developer image before submitting a new request.
 
 ## Interpret the results
 

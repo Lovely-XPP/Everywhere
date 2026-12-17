@@ -1,54 +1,92 @@
-# 复用桌面各平台的系统蓝牙桥。构建目录可独立于源码及原有的 Python 安装包。
-set(helper_dir "${CMAKE_CURRENT_BINARY_DIR}/helpers")
-if(NOT EVERYWHERE_PACKAGE)
-    target_compile_definitions(DesktopConsole PRIVATE EVERYWHERE_HELPERS="${helper_dir}")
-elseif(NOT WIN32)
-    # Linux 发布包直接使用设备服务附带的三个入口。
+# 原生设备服务与 Swift 辅助程序共用设备通信、坐标和 iAP2 协议实现。
+option(EVERYWHERE_MAC_HELPERS_ONLY "仅构建 MacHost 使用的两个辅助程序" OFF)
+option(EVERYWHERE_BUILD_HELPERS "同时准备桌面蓝牙桥" ON)
+if(EVERYWHERE_PACKAGE OR EVERYWHERE_MAC_HELPERS_ONLY)
+    set(OPENSSL_USE_STATIC_LIBS TRUE)
+endif()
+find_package(OpenSSL 3 REQUIRED COMPONENTS SSL Crypto)
+
+add_library(BackendIO STATIC backend/common.cpp)
+target_include_directories(BackendIO PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(BackendIO PUBLIC Qt6::Core Qt6::Network)
+add_library(DeviceLocationCore STATIC backend/device.cpp backend/pairing.cpp backend/image.cpp backend/stream.cpp backend/plist.cpp
+    backend/instruments.cpp backend/tunnel.cpp backend/software.cpp)
+target_link_libraries(DeviceLocationCore PUBLIC BackendIO OpenSSL::SSL OpenSSL::Crypto)
+
+add_executable(EverywhereWorker worker_main.cpp identity.cpp iap2.cpp iap2.h)
+target_link_libraries(EverywhereWorker PRIVATE BackendIO OpenSSL::Crypto)
+if(EVERYWHERE_MAC_HELPERS_ONLY)
+    add_executable(DeviceLocation backend/location_main.cpp)
+    target_link_libraries(DeviceLocation PRIVATE DeviceLocationCore)
+    set_target_properties(DeviceLocation EverywhereWorker PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "@executable_path/../../../../Frameworks")
     return()
 endif()
+if(NOT EVERYWHERE_PACKAGE)
+    target_compile_definitions(EverywhereWorker PRIVATE EVERYWHERE_MFI_DIR="${PROJECT_SOURCE_DIR}/../asset/mfi")
+endif()
+add_library(DeviceService STATIC backend/service.cpp backend/remote.cpp backend/credentials.cpp backend/bluetooth.cpp)
+target_link_libraries(DeviceService PUBLIC DeviceLocationCore)
+add_executable(EverywhereService backend/main.cpp)
+target_link_libraries(EverywhereService PRIVATE DeviceService)
+add_dependencies(EverywhereService EverywhereWorker)
+if(NOT APPLE)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Bluetooth)
+    target_link_libraries(DeviceService PUBLIC Qt6::Bluetooth)
+endif()
 if(WIN32)
+    target_link_libraries(DeviceService PRIVATE Advapi32)
+    target_link_libraries(DeviceLocationCore PUBLIC ws2_32 crypt32 bcrypt)
+    target_link_libraries(EverywhereWorker PRIVATE ws2_32 crypt32 bcrypt)
     add_executable(rfcomm ../native/rfcomm.cpp)
     target_link_libraries(rfcomm PRIVATE ws2_32 Bthprops)
     add_executable(EverywhereGatt ../native/gatt.cpp)
     target_compile_features(EverywhereGatt PRIVATE cxx_std_20)
     target_link_libraries(EverywhereGatt PRIVATE windowsapp)
-    if(EVERYWHERE_PACKAGE)
-        set_target_properties(rfcomm EverywhereGatt PROPERTIES MSVC_RUNTIME_LIBRARY MultiThreaded)
-        install(TARGETS rfcomm EverywhereGatt RUNTIME DESTINATION bin/backend)
-        return()
-    endif()
-    add_executable(EverywhereWorker worker_main.cpp)
-    target_link_libraries(EverywhereWorker PRIVATE Qt6::Core)
-    target_compile_definitions(EverywhereWorker PRIVATE EVERYWHERE_WORKER="${PROJECT_SOURCE_DIR}/worker.py")
-    set_target_properties(rfcomm EverywhereGatt EverywhereWorker PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "$<1:${helper_dir}>")
-    add_custom_target(DeviceHelpers DEPENDS rfcomm EverywhereGatt EverywhereWorker)
-else()
-    set(helper_inputs ../package_posix.py ../worker.py ../linux_rfcomm.py ../linux_gatt.py)
-    if(APPLE)
-        set(platform macOS)
-        file(GLOB_RECURSE bridge_inputs CONFIGURE_DEPENDS
-            "${PROJECT_SOURCE_DIR}/../swift/Sources/QtBluetoothBridge/*.swift"
-            "${PROJECT_SOURCE_DIR}/../swift/Sources/DeviceBackend/*.swift"
-            "${PROJECT_SOURCE_DIR}/../swift/Sources/ScenarioKit/*.swift")
-        list(APPEND helper_inputs ${bridge_inputs} ../../swift/Package.swift
-            ../../swift/Host/IAP2Client/native/bluetooth_bridge.m ../../swift/Host/IAP2Client/BridgeInfo.plist)
-    else()
-        set(platform Linux)
-    endif()
-    add_custom_command(OUTPUT "${helper_dir}/ready"
-        COMMAND "${CMAKE_COMMAND}" -E env
-            "CLANG_MODULE_CACHE_PATH=${CMAKE_CURRENT_BINARY_DIR}/module-cache"
-            "SWIFTPM_MODULECACHE_OVERRIDE=${CMAKE_CURRENT_BINARY_DIR}/module-cache"
-            "${EVERYWHERE_PYTHON}" -B "${PROJECT_SOURCE_DIR}/package_posix.py"
-            --platform "${platform}" --helpers-only --helper-dir "${helper_dir}"
-            --prepared-python "${EVERYWHERE_PYTHON}"
-        COMMAND "${CMAKE_COMMAND}" -E touch "${helper_dir}/ready"
-        DEPENDS ${helper_inputs}
+elseif(APPLE)
+    target_link_libraries(DeviceService PRIVATE "-framework Security" "-framework CoreFoundation")
+    set(swift "${PROJECT_SOURCE_DIR}/../swift")
+    set(bridge "${swift}/Host/IAP2Client")
+    set(plist "${bridge}/BridgeInfo.plist")
+    file(GLOB_RECURSE bridge_inputs CONFIGURE_DEPENDS "${swift}/Sources/QtBluetoothBridge/*.swift"
+        "${swift}/Sources/DeviceBackend/*.swift" "${swift}/Sources/ScenarioKit/*.swift")
+    add_custom_target(DeviceHelpers
+        COMMAND xcrun clang -mmacosx-version-min=14.0 -O2 -fobjc-arc -framework Foundation -framework IOBluetooth
+            -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "${plist}"
+            "${bridge}/native/bluetooth_bridge.m" -o "$<TARGET_FILE_DIR:EverywhereWorker>/rfcomm"
+        COMMAND xcrun swift build --package-path "${swift}" --scratch-path "${CMAKE_CURRENT_BINARY_DIR}/swift"
+            --disable-sandbox -c release --product QtBluetoothBridge
+            -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "${plist}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${CMAKE_CURRENT_BINARY_DIR}/swift/release/QtBluetoothBridge"
+            "$<TARGET_FILE_DIR:EverywhereWorker>/QtBluetoothBridge"
+        DEPENDS ${bridge_inputs} "${swift}/Package.swift" "${plist}" "${bridge}/native/bluetooth_bridge.m"
         VERBATIM)
-    add_custom_target(DeviceHelpers DEPENDS "${helper_dir}/ready")
+elseif(EVERYWHERE_BUILD_HELPERS OR EVERYWHERE_PACKAGE)
+    find_package(Qt6 REQUIRED COMPONENTS DBus)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-unix-2.0)
+    find_library(BLUEZ bluetooth REQUIRED)
+    add_executable(rfcomm ../native/linux_rfcomm.cpp)
+    target_link_libraries(rfcomm PRIVATE BackendIO "${BLUEZ}")
+    add_executable(EverywhereGatt ../native/linux_gatt.cpp)
+    target_link_libraries(EverywhereGatt PRIVATE PkgConfig::GIO)
 endif()
-option(EVERYWHERE_BUILD_HELPERS "同时准备桌面蓝牙辅助程序" ON)
-if(EVERYWHERE_BUILD_HELPERS)
-    add_dependencies(EverywhereQt DeviceHelpers)
+if(EVERYWHERE_BUILD_HELPERS OR EVERYWHERE_PACKAGE)
+    if(NOT APPLE)
+        add_custom_target(DeviceHelpers DEPENDS rfcomm EverywhereGatt)
+    endif()
+    add_dependencies(EverywhereService DeviceHelpers)
+endif()
+if(EVERYWHERE_PACKAGE)
+    set(native_programs EverywhereService EverywhereWorker rfcomm EverywhereGatt)
+    if(NOT WIN32)
+        set_target_properties(${native_programs} PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+    endif()
+    install(TARGETS ${native_programs} RUNTIME DESTINATION bin)
+    if(WIN32)
+        install(FILES "$<TARGET_FILE:Qt6::Bluetooth>" DESTINATION bin)
+    else()
+        install(FILES "$<TARGET_FILE:Qt6::Bluetooth>" DESTINATION lib RENAME libQt6Bluetooth.so.6)
+        install(FILES "$<TARGET_FILE:Qt6::DBus>" DESTINATION lib RENAME libQt6DBus.so.6)
+    endif()
 endif()

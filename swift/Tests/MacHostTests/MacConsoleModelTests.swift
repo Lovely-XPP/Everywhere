@@ -106,7 +106,7 @@ final class MacConsoleModelTests: XCTestCase {
         XCTAssertNil(model.activity)
     }
 
-    /// 未切换模式、未配置本机解释器或 UDID 格式错误时拒绝添加目标。
+    /// 未切换模式、未配置本机定位程序或 UDID 格式错误时拒绝添加目标。
     @MainActor
     func testManualTargetRequiresModernConfigurationAndValidUDID() async throws {
         let model = MacConsoleModel()
@@ -122,13 +122,13 @@ final class MacConsoleModelTests: XCTestCase {
         await model.addManualTarget()
         XCTAssertTrue(model.deviceIDs.isEmpty)
 
-        await model.changePythonURL(URL(fileURLWithPath: "/usr/bin"))
-        XCTAssertNil(model.modernPythonURL)
+        await model.changeHelperURL(URL(fileURLWithPath: "/usr/bin"))
+        XCTAssertNil(model.modernHelperURL)
         XCTAssertNotNil(model.configurationError)
         XCTAssertFalse(model.canAddManualTarget)
 
-        await model.changePythonURL(testExecutable)
-        XCTAssertEqual(model.modernPythonURL, testExecutable)
+        await model.changeHelperURL(testExecutable)
+        XCTAssertEqual(model.modernHelperURL, testExecutable)
         XCTAssertNil(model.configurationError)
         XCTAssertTrue(model.canAddManualTarget)
 
@@ -243,10 +243,10 @@ final class MacConsoleModelTests: XCTestCase {
         XCTAssertEqual(model.draftPoint, point)
         XCTAssertFalse(model.canApply)
         XCTAssertFalse(model.canClear)
-        XCTAssertFalse(model.canChangePython)
+        XCTAssertFalse(model.canChangeHelper)
     }
 
-    /// 无副作用的系统可执行文件，仅用于满足模型文件配置检查，不执行真实 Python/helper。
+    /// 无副作用的系统可执行文件，仅用于满足模型文件配置检查，不执行真实 设备辅助程序。
     private var testExecutable: URL { URL(fileURLWithPath: "/usr/bin/true") }
 
     /// 构造真实模型并配置空闲现代后端；不会启动任何子进程或访问设备。
@@ -255,9 +255,9 @@ final class MacConsoleModelTests: XCTestCase {
         let connected = [firstID, secondID].map { PortableDevice(id: $0, name: nil, network: false) }
         let model = MacConsoleModel(attachedDevices: { connected })
         model.changeBackendMode(.modern)
-        await model.changePythonURL(testExecutable)
+        await model.changeHelperURL(testExecutable)
         XCTAssertNil(model.configurationError)
-        XCTAssertEqual(model.modernPythonURL, testExecutable)
+        XCTAssertEqual(model.modernHelperURL, testExecutable)
         return model
     }
 }

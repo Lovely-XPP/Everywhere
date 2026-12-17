@@ -41,6 +41,32 @@ final class MobileConnectionTests: XCTestCase {
         XCTAssertEqual(status.action, .status)
         try await link.send(RemoteReply(status, .status, "已绑定", targets: [target], boundDevice: target.id, grant: grant))
         try await waitUntil { phone.connected && phone.target?.id == target.id }
+        XCTAssertTrue(phone.canApply && phone.canRestore)
+
+        // 用户在四秒轮询尚未返回时点恢复。刷新发现会话已变化，旧确认不能发往新会话。
+        let refresh = try await link.receive(RemoteRequest.self)
+        XCTAssertEqual(refresh.action, .status)
+        let stale = Task { await phone.submit(nil, confirmedTarget: target) }
+        try await waitUntil { phone.busy }
+        let changed = RemoteTarget(id: target.id, session: UUID(), available: true, needsClear: true, detail: "结果未知")
+        try await link.send(RemoteReply(refresh, .status, "已刷新", targets: [changed], boundDevice: target.id))
+        let staleResult = await stale.value
+        XCTAssertFalse(staleResult)
+        XCTAssertTrue(phone.receipt.contains("重新确认恢复"))
+        XCTAssertFalse(phone.canApply)
+        XCTAssertTrue(phone.canRestore)
+
+        let restore = Task { await phone.submit(nil, confirmedTarget: changed) }
+        let command = try await link.receive(RemoteRequest.self)
+        XCTAssertEqual(command.action, .clear)
+        XCTAssertEqual(command.session, changed.session)
+        try await link.send(RemoteReply(command, .delivered, "已送达", targets: [changed], boundDevice: target.id))
+        try await waitUntil { phone.receipt == "已送达" }
+        XCTAssertFalse(phone.canRestore)
+        try await link.send(RemoteReply(command, .accepted, "已清除", targets: [target], boundDevice: target.id))
+        let restored = await restore.value
+        XCTAssertTrue(restored)
+        XCTAssertTrue(phone.canApply && phone.canRestore)
         phone.chooseTransport(.wifi)
         XCTAssertNil(phone.boundDevice)
         let settings = try RemotePairing.parameters(key)

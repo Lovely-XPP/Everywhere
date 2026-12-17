@@ -60,6 +60,10 @@ final class MobileModel: ObservableObject {
 
     var target: RemoteTarget? { targets.first { $0.id == boundDevice } }
 
+    /// 恢复允许处理结果未知的会话，发送新位置还须等待该会话清除。
+    var canRestore: Bool { connected && !busy && target?.available == true }
+    var canApply: Bool { canRestore && target?.needsClear == false }
+
     /// 首选 Bonjour；隔离组播的网络可明确输入主机地址及面板所示端口，认证要求相同。
     var endpoint: NWEndpoint? {
         if selectedHost == Self.manual {
@@ -344,18 +348,19 @@ final class MobileModel: ObservableObject {
     /// 提交不可变草稿或清除请求；只允许明确选定且可用的目标。
     @discardableResult
     func submit(_ point: GeoPoint?, confirmedTarget: RemoteTarget? = nil) async -> Bool {
-        guard boundDevice != nil else { return false }
-        if let confirmedTarget, target?.id != confirmedTarget.id || target?.session != confirmedTarget.session {
+        guard !busy, connected, let channel = link, let snapshot = confirmedTarget ?? target else { return false }
+        busy = true
+        // 等待在途的状态回执。刷新可能改变绑定、会话版本或清除要求，旧确认不得用于新目标。
+        if let refresh { _ = await refresh.value }
+        guard link?.connection === channel.connection else { return false }
+        guard let target, target.id == snapshot.id, target.session == snapshot.session,
+              target.available, point == nil || !target.needsClear else {
+            busy = false
             receipt = point == nil ? "目标会话已变化，请重新确认恢复。" : "目标会话已变化，请重新确认选点。"
             return false
         }
-        guard connected, !busy, let channel = link, let target, target.available,
-              point == nil || !target.needsClear else { return false }
         let request = RemoteRequest(point == nil ? .clear : .apply, target: target,
                                     latitude: point?.latitude, longitude: point?.longitude)
-        busy = true
-        if let refresh { _ = await refresh.value }
-        guard link?.connection === channel.connection else { return false }
         pendingChange = true
         receipt = "正在向 Mac 发送…"
         return await exchange(request, over: channel)
@@ -390,17 +395,20 @@ final class MobileModel: ObservableObject {
                         try saveKey(String(decoding: data, as: UTF8.self), account: bindingAccount)
                     } catch { linkStatus = "本轮 USB 已绑定，Wi-Fi 凭据保存失败。" }
                 }
-                boundDevice = response.boundDevice
-                targets = response.targets.filter { $0.id == response.boundDevice }
-                if boundDevice == nil {
-                    bindingMessage = "当前连接尚未验证本机。请使用新版 Mac 控制台，通过 USB 连接本机完成首次绑定。"
-                } else {
-                    bindingMessage = target?.available == true ? "已绑定本机" : "本机已绑定，请在 Mac 刷新对应链路的真机列表。"
-                }
+                // 相同的周期状态不触发 SwiftUI 重绘地图和操作栏。
+                if boundDevice != response.boundDevice { boundDevice = response.boundDevice }
+                let latest = response.targets.filter { $0.id == response.boundDevice }
+                if targets != latest { targets = latest }
+                let message = boundDevice == nil
+                    ? "当前连接尚未验证本机。请使用新版 Mac 控制台，通过 USB 连接本机完成首次绑定。"
+                    : (target?.available == true ? "已绑定本机" : "本机已绑定，请在 Mac 刷新对应链路的真机列表。")
+                if bindingMessage != message { bindingMessage = message }
                 if request.action != .status {
+                    guard response.phase != .status else { throw RemoteError("未收到执行回执。") }
                     receipt = (request.device ?? "") + " · " + response.message
+                    return response.phase == .accepted
                 } else if response.phase != .status { throw RemoteError(response.message) }
-                return response.phase == .status || response.phase == .accepted
+                return true
             }
         } catch {
             if link?.connection === channel.connection {

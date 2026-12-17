@@ -97,13 +97,15 @@ Point sample(Target t) {
     return {qRadiansToDegrees(std::atan2(y, std::hypot(x, east))),
             std::fmod(t.point.lon + qRadiansToDegrees(std::atan2(east, x)) + 540., 360.) - 180};
 }
-Link::Link(QByteArray address, QByteArray certificate, Signer signer)
-    : address(address), certificate(certificate), sign(std::move(signer)) {
+Link::Link(QByteArray address, QByteArray certificate, Signer signer, QByteArray intermediate)
+    : address(address), certificate(certificate), intermediate(intermediate), sign(std::move(signer)) {
     seq = QRandomGenerator::system()->bounded(256);
     retry.setSingleShot(true);
     authentication.setSingleShot(true);
+    periodic.setSingleShot(true);
+    periodic.setTimerType(Qt::PreciseTimer);
     connect(&retry, &QTimer::timeout, this, &Link::transmit);
-    connect(&authentication, &QTimer::timeout, this, [this] { fail("iAP2 配件识别或认证超时"); });
+    connect(&authentication, &QTimer::timeout, this, [this] { fail("iAP2 配件识别或认证超时", true); });
     connect(&periodic, &QTimer::timeout, this, &Link::tick);
 }
 void Link::start() {
@@ -115,7 +117,7 @@ void Link::start() {
     emit write(detect);
     report("RFCOMM 已连接，正在检测 iAP2。");
 }
-void Link::fail(QString error) {
+void Link::fail(QString error, bool transient) {
     if (phase == Failed) {
         return;
     }
@@ -123,30 +125,31 @@ void Link::fail(QString error) {
     retry.stop();
     authentication.stop();
     periodic.stop();
-    emit failed(error);
+    emit failed(error, transient);
 }
 void Link::report(QString text) {
     if (phase != Failed) {
         emit status(text, identified && authenticated);
     }
 }
-void Link::submit(Target next) {
+bool Link::submit(Target next) {
     if (phase != Connected || !identified || !authenticated || !next.point.valid() ||
         !(next.radius >= 0 && next.radius <= 20015114)) {
-        return;
+        return false;
     }
     target = next;
     report("选点已提交，等待 iPhone 订阅和链路回执。");
     tick();
+    return phase != Failed;
 }
 void Link::transmit() {
     if (phase == Detect) {
-        fail("iAP2 检测超时");
+        fail("iAP2 检测超时", true);
         return;
     }
     if (phase == Handshake) {
         if (++attempts > 3) {
-            fail("iAP2 握手超时");
+            fail("iAP2 握手超时", true);
             return;
         }
         retry.start(2000);
@@ -157,7 +160,7 @@ void Link::transmit() {
         return;
     }
     if (++attempts > 4) {
-        fail("未收到链路回执");
+        fail("未收到链路回执", true);
         return;
     }
     retry.start(timeout);
@@ -184,6 +187,7 @@ void Link::feed(const QByteArray &data) {
         }
         rx.remove(0, 6);
         phase = Handshake;
+        emit detected();
         transmit();
     }
     while ((phase == Handshake || phase == Connected) && rx.size() >= 9) {
@@ -209,7 +213,7 @@ void Link::receive(const QByteArray &packet) {
     quint8 flags = packet[4], number = packet[5], ack = packet[6];
     auto body = packet.size() > 9 ? packet.mid(9, packet.size() - 10) : QByteArray();
     if (flags & Reset) {
-        fail("对方已重置 iAP2 连接");
+        fail("对方已重置 iAP2 连接", true);
         return;
     }
     if (phase == Handshake) {
@@ -235,8 +239,8 @@ void Link::receive(const QByteArray &packet) {
         phase = Connected;
         clock.start();
         authentication.start(120000);
-        periodic.start(250);
         emit write(frame(Ack, seq, peer));
+        emit protocolEvent({{"event", "link_ready"}});
         report("iAP2 已握手，等待配件识别和认证。");
         return;
     }
@@ -264,8 +268,13 @@ void Link::receive(const QByteArray &packet) {
         auto &data = outgoing.head().data;
         data.remove(0, payload.size());
         payload.clear();
-        if (data.isEmpty() && outgoing.dequeue().location) {
-            report(QString("位置包已获链路回执（%1）。请在 iPhone 检查系统位置。").arg(++count));
+        if (data.isEmpty()) {
+            auto sent = outgoing.dequeue();
+            if (sent.location) {
+                emit protocolEvent({{"event", "location_link_acknowledged"}, {"count", ++count},
+                            {"latitude", sent.sent.lat}, {"longitude", sent.sent.lon}});
+                report(QString("位置包已获链路回执（%1）。请在 iPhone 检查系统位置。").arg(count));
+            }
         }
     }
     while (phase == Connected && messages.size() >= 6) {
@@ -306,8 +315,10 @@ void Link::control(quint16 id, const QByteArray &body) {
     case 0xaa05:
         if (id == 0x1d02) {
             identified = true;
+            emit protocolEvent({{"event", "identification_accepted"}});
         } else {
             authenticated = true;
+            emit protocolEvent({{"event", "authentication_succeeded"}});
         }
         if (identified && authenticated) {
             authentication.stop();
@@ -317,9 +328,12 @@ void Link::control(quint16 id, const QByteArray &body) {
     case 0x1d03:
         fail("配件识别被拒绝");
         break;
-    case 0xaa00:
-        outgoing.enqueue({message(0xaa01, parameter(0, certificate)), false});
+    case 0xaa00: {
+        auto chain = parameter(0, certificate);
+        if (!intermediate.isEmpty()) chain += parameter(1, QByteArray(1, 1)) + parameter(2, intermediate);
+        outgoing.enqueue({message(0xaa01, chain), false});
         break;
+    }
     case 0xaa02: {
         QList<QByteArray> requests;
         for (const auto &[key, v] : std::as_const(fields)) {
@@ -327,12 +341,13 @@ void Link::control(quint16 id, const QByteArray &body) {
                 requests << v;
             }
         }
-        if (requests.size() != 1 || requests.first().size() != 32) {
+        if (requests.size() != 1 || requests.first().isEmpty() || requests.first().size() > 4096 ||
+            (intermediate.isEmpty() && requests.first().size() != 32)) {
             fail("配件认证挑战长度无效。");
             return;
         }
         auto raw = sign(requests.first());
-        if (raw.size() != 64) {
+        if (raw.isEmpty() || raw.size() > 4096 || (intermediate.isEmpty() && raw.size() != 64)) {
             fail("配件签名失败");
             return;
         }
@@ -355,26 +370,39 @@ void Link::control(quint16 id, const QByteArray &body) {
                 intervals[key - 0x8000] = qMax<qint64>(1000, qFromBigEndian<quint32>(v.constData()));
             }
         }
+        {
+            QJsonArray ids;
+            for (int key : intervals.keys()) ids.append(key);
+            emit protocolEvent({{"event", "location_requested"}, {"sentences", ids}});
+        }
         report("iPhone 已更新定位订阅。");
         break;
     case 0xfffc:
         intervals.clear();
+        emit protocolEvent({{"event", "location_stopped"}});
         report("iPhone 已暂停定位订阅。");
         break;
     }
 }
 void Link::tick() {
-    if (phase != Connected || !identified || !authenticated || !target || !outgoing.isEmpty()) {
+    // 仅在下一条已订阅语句到期时唤醒。等待回执期间由重传计时器负责，收到回执后再排期。
+    periodic.stop();
+    if (phase != Connected || !identified || !authenticated || !target || intervals.isEmpty() || !outgoing.isEmpty()) {
         return;
     }
-    auto now = clock.elapsed();
+    const auto now = clock.elapsed();
+    qint64 delay = std::numeric_limits<int>::max();
     QList<int> due;
     for (auto it = intervals.cbegin(); it != intervals.cend(); ++it) {
-        if (!last.contains(it.key()) || now - last[it.key()] >= it.value()) {
+        const auto previous = last.constFind(it.key());
+        if (previous == last.cend() || now - *previous >= it.value()) {
             due << it.key();
+        } else {
+            delay = qMin(delay, it.value() - (now - *previous));
         }
     }
     if (due.isEmpty()) {
+        periodic.start(int(delay));
         return;
     }
     auto point = sample(*target);
@@ -384,7 +412,7 @@ void Link::tick() {
         body += text(0, sentence(id, point, when));
         last[id] = now;
     }
-    outgoing.enqueue({message(0xfffb, body), true});
+    outgoing.enqueue({message(0xfffb, body), true, point});
     pump();
 }
 } // namespace Iap2

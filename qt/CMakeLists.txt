@@ -1,8 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
-# 与发布脚本共用版本号，配置时只读取文本，不启动 Python。
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS app_version.py)
-file(STRINGS app_version.py version_line REGEX "^VERSION = ")
-string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" app_version "${version_line}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS VERSION)
+file(STRINGS VERSION app_version LIMIT_COUNT 1)
 project(Everywhere VERSION ${app_version} LANGUAGES CXX)
 
 option(EVERYWHERE_PACKAGE "生成可分发的 C++ Qt Release 版本" OFF)

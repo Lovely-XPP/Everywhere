@@ -10,8 +10,8 @@ final class MobileBluetoothReceiver: NSObject, ObservableObject, CBPeripheralMan
     @Published private(set) var report: IAP2ConnectionReport?
     var connectionLabel: String {
         if viewingIAP2 {
-            if report?.authenticated == true { return "Mac 报告 · iAP2 已连接" }
-            return report == nil ? "正在读取 Mac 会话" : "已连接 Mac 状态通道"
+            if report?.authenticated == true { return "主机报告 · iAP2 已连接" }
+            return report == nil ? "正在读取主机会话" : "已连接主机状态通道"
         }
         if connectedPeers.count > 1 { return "蓝牙已连接 · \(connectedPeers.count) 台主机" }
         if let id = connectedPeers.first { return "蓝牙已连接 · " + (macs[id] ?? "Mac") }
@@ -64,9 +64,15 @@ final class MobileBluetoothReceiver: NSObject, ObservableObject, CBPeripheralMan
         peer.delegate = self
         status = "正在连接 " + (macs[id] ?? "Mac")
         central.connect(peer, options: [CBConnectPeripheralOptionEnableAutoReconnect: true])
+        waitForSubscription(peer)
+    }
+
+    /// 主队列上为所选主机等待 20 秒。系统重连必须重新发现服务并订阅，不能沿用旧的认证状态。
+    private func waitForSubscription(_ peer: CBPeripheral) {
+        connectTimeout?.cancel()
         let deadline = DispatchWorkItem { [weak self, weak peer] in
             guard let self, let peer, self.selected === peer else { return }
-            self.restartScan("蓝牙握手超时，请重新选择 Mac。")
+            self.restartScan("等待主机蓝牙服务超时，请重新选择主机。")
         }
         connectTimeout = deadline
         DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: deadline)
@@ -106,6 +112,8 @@ final class MobileBluetoothReceiver: NSObject, ObservableObject, CBPeripheralMan
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard selected === peripheral else { return }
+        status = "已连接主机，正在查询 Everywhere 蓝牙服务…"
+        waitForSubscription(peripheral)
         peripheral.discoverServices([reverseService, statusService])
     }
 
@@ -113,47 +121,61 @@ final class MobileBluetoothReceiver: NSObject, ObservableObject, CBPeripheralMan
         if selected === peripheral { restartScan(error?.localizedDescription ?? "未能连接 Mac，请重新选择。") }
     }
 
+    /// 状态订阅断开只说明手机无法继续读取主机报告，不能据此判断 iAP2 链路是否断开。
+    private var disconnectMessage: String {
+        if viewingIAP2 {
+            if let report, !report.authenticated, !report.message.isEmpty {
+                return "主机状态通道已断开。最后报告 · " + report.message
+            }
+            return "主机状态通道已断开，iAP2 当前状态未知。"
+        }
+        return "主机蓝牙已断开，请重新选择。"
+    }
+
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        if selected === peripheral { restartScan("Mac 已断开，请重新选择。") }
+        if selected === peripheral { restartScan(disconnectMessage) }
     }
 
     /// 系统重连期间保留用户选定的 Mac 和当轮接收码。重新连通后再次发现服务并订阅。
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                         timestamp: CFAbsoluteTime, isReconnecting: Bool, error: Error?) {
         guard self.central === central, selected === peripheral else { return }
+        let message = disconnectMessage
         clearReport()
         connectedPeers.remove(peripheral.identifier)
         if isReconnecting {
-            connectTimeout?.cancel()
+            waitForSubscription(peripheral)
             subscribedCommand = nil
             ack = nil
-            status = "蓝牙暂时断开，正在重连所选 Mac…"
+            status = "正在重连所选主机…"
         } else {
-            restartScan("Mac 已断开，请重新选择。")
+            restartScan(message)
         }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard selected === peripheral else { return }
-        guard error == nil, let service = peripheral.services?.first(where: { $0.uuid == statusService })
+        if let error { restartScan("查询主机蓝牙服务失败 · " + error.localizedDescription); return }
+        guard let service = peripheral.services?.first(where: { $0.uuid == statusService })
                 ?? peripheral.services?.first(where: { $0.uuid == reverseService }) else {
-            restartScan("Mac 未提供 Everywhere 蓝牙服务。"); return
+            restartScan("所选主机未提供 Everywhere 蓝牙服务。"); return
         }
         peripheral.discoverCharacteristics(nil, for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard selected === peripheral else { return }
+        if let error { restartScan("查询主机蓝牙通道失败 · " + error.localizedDescription); return }
         if service.uuid == statusService {
-            guard error == nil, let field = service.characteristics?.first(where: { $0.uuid == statusField }) else {
-                restartScan("Mac 会话状态通道不可用。"); return
+            guard let field = service.characteristics?.first(where: { $0.uuid == statusField }) else {
+                restartScan("主机未提供会话状态通道。"); return
             }
             viewingIAP2 = true
             subscribedCommand = field
             peripheral.setNotifyValue(true, for: field)
             return
         }
-        guard error == nil, let fields = service.characteristics,
+        guard let fields = service.characteristics,
               let command = fields.first(where: { $0.uuid == CBUUID(string: BluetoothPointCommand.rmcID) })
                 ?? fields.first(where: { $0.uuid == CBUUID(string: BluetoothPointCommand.commandID) }),
               let receipt = fields.first(where: { $0.uuid == CBUUID(string: BluetoothPointCommand.receiptID) }) else {
@@ -185,7 +207,7 @@ final class MobileBluetoothReceiver: NSObject, ObservableObject, CBPeripheralMan
             connectTimeout?.cancel()
             readingReport = false
             report = update
-            status = update.target.isEmpty ? update.message : "Mac 所选设备：" + update.target + " · " + update.message
+            status = update.target.isEmpty ? update.message : "主机所选设备 " + update.target + " · " + update.message
             if reportChanged { reportChanged = false; refreshReport() }
             return
         }

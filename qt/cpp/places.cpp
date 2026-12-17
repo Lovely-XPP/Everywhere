@@ -20,6 +20,7 @@ class Backdrop final : public QWidget {
             setGeometry(parentWidget()->rect());
             show();
             raise();
+            if (auto dialog = qobject_cast<QDialog *>(o); dialog && !dialog->isWindow()) dialog->raise();
         } else if (e->type() == QEvent::Hide) {
             hide();
         }
@@ -28,34 +29,89 @@ class Backdrop final : public QWidget {
 };
 static void configure(QDialog *dialog, const QString &title) {
     dialog->setWindowTitle(title);
-    dialog->setWindowModality(Qt::ApplicationModal);
-    dialog->setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    if (dialog->isWindow()) {
+        dialog->setWindowModality(Qt::ApplicationModal);
+        dialog->setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    }
     new Backdrop(dialog);
 }
 class Modal : public QDialog {
+    QWidget *host = nullptr, *heading;
+    QSize preferred;
+
+    // Android 返回键只取消最上层表单，不退出 Activity，也不触发默认的保存按钮。
+    void keyPressEvent(QKeyEvent *event) override {
+        if (event->key() == Qt::Key_Back) {
+            event->accept();
+            reject();
+            return;
+        }
+        QDialog::keyPressEvent(event);
+    }
+
+    // 始终在宿主的可见区域内居中，不沿用旧屏幕的坐标。
+    void fitMobile() {
+        const int height = visibleInputHeight(host);
+        const int gap = height < 320 ? 6 : 12;
+        const int w = qMin(preferred.width(), qMax(1, host->width() - 2 * gap));
+        const int room = qMax(1, height - 2 * gap);
+        // 地点簿留出可滚动的列表，短表单只占标题、输入项和操作按钮所需的高度。
+        const bool form = preferred.height() < 0;
+        heading->setVisible(room >= (form ? 210 : 290));
+        const int h = qMin(room, form ? qMax(shell->totalHeightForWidth(w), sizeHint().height())
+                                      : preferred.height());
+        const QPoint topLeft((host->width() - w) / 2, (height - h) / 2);
+        setGeometry(QRect(isWindow() ? host->mapToGlobal(topLeft) : topLeft, QSize(w, h)));
+    }
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if (object == host && event->type() == QEvent::Resize) fitMobile();
+        return QDialog::eventFilter(object, event);
+    }
+
   public:
     QVBoxLayout *shell, *body;
     Modal(QWidget *parent, const QString &title, const QString &image) : QDialog(parent) {
+        // Android 预测性返回由 Activity 主窗口接收。使用同窗遮罩，避免独立原生窗口绕过 Qt 的按键处理。
+        if (parent->window()->property("inlineDialogs").toBool()) {
+            setParent(parent->window(), Qt::Widget);
+            setAttribute(Qt::WA_StyledBackground);
+            setFocusPolicy(Qt::StrongFocus);
+        }
         configure(this, title);
         setObjectName("consoleDialog");
-        int w = 440;
-#ifdef Q_OS_ANDROID
-        w = qBound(240, parent->window()->width() - 24, 440);
-#endif
-        setMinimumWidth(qMin(390, w));
-        resize(w, 200);
+        setMinimumWidth(390);
+        resize(440, 200);
         shell = column(this, 20, 16);
         shell->setContentsMargins(20, 20, 20, 18);
-        auto header = new QHBoxLayout;
+        heading = new QWidget;
+        auto header = new QHBoxLayout(heading);
+        header->setContentsMargins(0, 0, 0, 0);
         header->setSpacing(11);
         header->addWidget(symbol(image, 38, Qt::white, true));
         header->addWidget(label(title, "dialogTitle", true), 1);
-        shell->addLayout(header);
+        shell->addWidget(heading);
         auto panel = new QFrame;
         panel->setObjectName("dialogPanel");
         body = column(panel, 15, 10);
         body->setContentsMargins(15, 14, 15, 14);
         shell->addWidget(panel, 1);
+    }
+    void adaptToPhone(QSize size) {
+        host = parentWidget()->window();
+        while (host->parentWidget()) host = host->parentWidget()->window();
+        preferred = size;
+        setMinimumSize(0, 0);
+        shell->setSizeConstraint(QLayout::SetNoConstraint);
+        shell->setContentsMargins(12, 10, 12, 10);
+        shell->setSpacing(8);
+        body->setContentsMargins(10, 8, 10, 8);
+        body->setSpacing(8);
+        for (auto button : findChildren<QPushButton *>()) button->setMinimumHeight(40);
+        host->installEventFilter(this);
+        auto keyboard = QGuiApplication::inputMethod();
+        connect(keyboard, &QInputMethod::keyboardRectangleChanged, this, &Modal::fitMobile, Qt::QueuedConnection);
+        connect(keyboard, &QInputMethod::visibleChanged, this, &Modal::fitMobile, Qt::QueuedConnection);
+        fitMobile();
     }
     QPushButton *actions(const QString &ok, const QString &cancel = "取消", bool defaultCancel = false,
                          bool destructive = false) {
@@ -76,7 +132,8 @@ class Modal : public QDialog {
         return yes;
     }
     bool run() {
-        resize(width(), sizeHint().height());
+        if (!isWindow()) adaptToPhone({440, -1});
+        else resize(width(), sizeHint().height());
         return exec() == Accepted;
     }
 };
@@ -129,7 +186,7 @@ Dropdown *datumPicker(const QString &title) {
     auto w = new Dropdown(title, "map");
     w->addItem("WGS 84", false);
     w->addItem("GCJ-02（大陆偏移底图）", true);
-    w->setAccessibleDescription("OpenStreetMap 的两个选项均按 WGS 84 对齐。");
+    w->setAccessibleDescription("按图层提供方的坐标系显示。手输和发送均使用 WGS 84。");
     return w;
 }
 void Places::layers(QWidget *anchor, Dropdown *datum) {
@@ -137,6 +194,7 @@ void Places::layers(QWidget *anchor, Dropdown *datum) {
     for (int i = 0; i < datum->count(); ++i) {
         auto a = menu.addAction(datum->itemText(i));
         a->setCheckable(true);
+        a->setEnabled(datum->isEnabled() || i == 0);
         a->setChecked(i == datum->currentIndex());
         connect(a, &QAction::triggered, datum, [datum, i] { datum->setCurrentIndex(i); });
     }
@@ -154,6 +212,8 @@ void Places::layers(QWidget *anchor, Dropdown *datum) {
         map->update();
     }
     if (selected == osm) {
+        datum->setEnabled(false);
+        datum->setCurrentIndex(0);
         map->layer(MapView::osm, "© OpenStreetMap contributors");
     }
     if (selected != custom) {
@@ -165,11 +225,11 @@ void Places::layers(QWidget *anchor, Dropdown *datum) {
     url->setPlaceholderText("https://…/{z}/{x}/{y}.png");
     credit->setAccessibleName("地图提供方署名");
     auto type = datumPicker("底图坐标系");
-    type->setCurrentIndex(datum->currentIndex());
+    type->setCurrentIndex(settings.value("map/gcj", false).toBool() ? 1 : 0);
     d.body->addWidget(label("XYZ 图层地址", "panelTitle"));
     d.body->addWidget(url);
     d.body->addWidget(
-        label("使用基于 WGS 84 的 XYZ 底图，HTTPS 地址须包含 {z}、{x}、{y}。", "caption", true));
+        label("HTTPS 地址须包含 {z}、{x}、{y}。请按图层提供方的说明选择底图坐标系。", "caption", true));
     d.body->addWidget(type);
     d.body->addWidget(label("地图提供方署名", "panelTitle"));
     d.body->addWidget(credit);
@@ -191,8 +251,11 @@ void Places::layers(QWidget *anchor, Dropdown *datum) {
     }
     url->setFocus();
     if (d.run()) {
-        datum->setCurrentIndex(type->currentIndex());
-        map->layer(url->text().trimmed(), credit->text().trimmed());
+        const auto source = url->text().trimmed();
+        map->layer(source, credit->text().trimmed());
+        datum->setEnabled(source != MapView::osm);
+        datum->setCurrentIndex(datum->isEnabled() ? type->currentIndex() : 0);
+        map->setOffsetLayer(datum->currentData().toBool());
     }
 }
 
@@ -280,7 +343,7 @@ class PlaceBrowser final : public Modal {
         populate(search ? QList<Place>{} : places.records(key()));
         empty->setText(search                 ? "输入地名或地址，搜索地图上的地点。"
                        : key() == "favorites" ? "在地图上选点，点“收藏”并为地点命名。"
-                                              : "成功应用的地点会出现在这里。");
+                                              : "提交过的地点会出现在这里。");
     }
     void search() {
         auto text = query->text().trimmed();
@@ -363,11 +426,13 @@ class PlaceBrowser final : public Modal {
     }
 
   public:
-    PlaceBrowser(Places &places, const QString &initial)
+    PlaceBrowser(Places &places, const QString &initial, bool mobile)
         : Modal(places.owner, "地点簿", "map"), places(places) {
         setAttribute(Qt::WA_DeleteOnClose);
-        resize(460, 450);
-        setMinimumSize(420, 380);
+        if (!mobile) {
+            resize(460, 450);
+            setMinimumSize(420, 380);
+        }
         tabs = segment(
             body,
             {{"搜索", "search", "search"}, {"收藏", "bookmark", "favorites"}, {"最近", "clock", "recent"}});
@@ -375,6 +440,7 @@ class PlaceBrowser final : public Modal {
         auto row = new QHBoxLayout(entry);
         row->setContentsMargins(0, 0, 0, 0);
         query = new QLineEdit;
+        query->setAccessibleName("搜索地点");
         query->setPlaceholderText("地点、地址或地标");
         submit = button("搜索", [this] { search(); });
         row->addWidget(query, 1);
@@ -416,16 +482,19 @@ class PlaceBrowser final : public Modal {
         connect(query, &QLineEdit::textChanged, this, &PlaceBrowser::refresh);
         connect(this, &QDialog::finished, this, &PlaceBrowser::cancel);
         refresh();
+        if (mobile) {
+            query->setMinimumHeight(40);
+            items->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            items->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+            QScroller::grabGesture(items->viewport(), QScroller::TouchGesture);
+            adaptToPhone({460, 450});
+        }
         if (initial == "search") {
             query->setFocus();
         }
     }
 };
 void Places::browse(const QString &key, bool mobile) {
-    auto dialog = new PlaceBrowser(*this, key);
-    if (mobile) {
-        dialog->setMinimumSize(0, 0);
-        dialog->resize(qMin(460, owner->width()), qMin(450, owner->height()));
-    }
+    auto dialog = new PlaceBrowser(*this, key, mobile);
     dialog->show();
 }

@@ -113,14 +113,21 @@ int main(int argc,char** argv) {
     WSADATA data;
     if(WSAStartup(MAKEWORD(2,2),&data)) return 3;
     SOCKET socketFd=socket(AF_BTH,SOCK_STREAM,BTHPROTO_RFCOMM);
-    if(socketFd==INVALID_SOCKET) return 4;
+    if(socketFd==INVALID_SOCKET) {
+        std::cerr<<"EW_WINDOWS_RFCOMM_ERROR status="<<WSAGetLastError()<<std::endl;
+        return 4;
+    }
     ULONG authenticate = TRUE;
     if(setsockopt(socketFd, SOL_RFCOMM, SO_BTH_AUTHENTICATE,
-                  reinterpret_cast<const char*>(&authenticate), sizeof(authenticate)) == SOCKET_ERROR) return 4;
+                  reinterpret_cast<const char*>(&authenticate), sizeof(authenticate)) == SOCKET_ERROR) {
+        std::cerr<<"EW_WINDOWS_RFCOMM_ERROR status="<<WSAGetLastError()<<std::endl;
+        return 4;
+    }
     SOCKADDR_BTH remote{};
     remote.addressFamily=AF_BTH; remote.btAddr=target;
     GUID service={0x00000000,0xdeca,0xfade,{0xde,0xca,0xde,0xaf,0xde,0xca,0xca,0xfe}};
-    if (argc == 3 && strcmp(argv[1], "--live") == 0) {
+    const bool live = argc == 3 && strcmp(argv[1], "--live") == 0;
+    if (live) {
         std::cerr<<"EW_PHASE discovery"<<std::endl;
         int error = discoverChannel(remote, service);
         if (error) {
@@ -128,14 +135,16 @@ int main(int argc,char** argv) {
             return 4;
         }
     } else {
+        // 首次按 UUID 交给 Windows 解析通道。仅在解析、打开或检测失败时刷新 SDP。
+        std::cerr<<"EW_PHASE system"<<std::endl;
         remote.serviceClassId = service;
     }
-    std::cerr<<"EW_PHASE open"<<std::endl;
+    if(live) std::cerr<<"EW_PHASE open"<<std::endl;
     if(connect(socketFd,reinterpret_cast<sockaddr*>(&remote),sizeof(remote))!=0) {
         std::cerr<<"EW_WINDOWS_RFCOMM_ERROR status="<<WSAGetLastError()<<std::endl;return 4;
     }
     _setmode(0,_O_BINARY); _setmode(1,_O_BINARY);
-    std::cerr<<"EW_OPEN_READY"<<std::endl;
+    std::cerr<<(live ? "EW_OPEN_READY" : "EW_OPEN_READY system")<<std::endl;
     std::thread([socketFd]() {
         char chunk[4096]; int n;
         while((n=_read(0,chunk,sizeof(chunk)))>0) {

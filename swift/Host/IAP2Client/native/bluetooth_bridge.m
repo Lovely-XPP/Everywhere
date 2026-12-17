@@ -81,18 +81,23 @@ static IOReturn queryServices(IOBluetoothDevice *device, Bridge *bridge, NSArray
 }
 
 static BOOL readChannel(IOBluetoothDevice *device, IOBluetoothSDPUUID *uuid, BluetoothRFCOMMChannelID *channelID) {
-    IOBluetoothSDPServiceRecord *record = [device getServiceRecordForUUID:uuid];
-    return record && [record getRFCOMMChannelID:channelID] == kIOReturnSuccess && *channelID >= 1 && *channelID <= 30;
+    // 同一 UUID 可以匹配多条记录，第一条不一定包含 RFCOMM 通道。
+    for (IOBluetoothSDPServiceRecord *record in device.services) {
+        if ([record matchesUUIDArray:@[uuid]] && [record getRFCOMMChannelID:channelID] == kIOReturnSuccess &&
+            *channelID >= 1 && *channelID <= 30) return YES;
+    }
+    return NO;
 }
 
 // 只有成功完成的查询才允许取其服务记录。两种查询均失败时保留 SDP 错误。
 static BOOL discoverChannel(IOBluetoothDevice *device, Bridge *bridge, IOBluetoothSDPUUID *uuid,
                             BluetoothRFCOMMChannelID *channelID, IOReturn *status) {
     BOOL pending = NO;
-    *status = queryServices(device, bridge, nil, &pending);
+    // 先只请求 iAP2，避免其他蓝牙服务的查询阻塞本次连接。没有结果再枚举全部服务。
+    *status = queryServices(device, bridge, @[uuid], &pending);
     if (*status == kIOReturnSuccess && readChannel(device, uuid, channelID)) return YES;
     if (pending) return NO;
-    *status = queryServices(device, bridge, @[uuid], &pending);
+    *status = queryServices(device, bridge, nil, &pending);
     return *status == kIOReturnSuccess && readChannel(device, uuid, channelID);
 }
 
@@ -170,7 +175,7 @@ int main(int argc, const char **argv) {
         }
         BluetoothRFCOMMChannelID channelID = 0;
         // 只复用所选配对设备和目标服务 UUID 的记录。客户端会验证检测应答，再开始会话。
-        BOOL cached = !liveOnly && readChannel(device, uuid, &channelID);
+        BOOL cached = !liveOnly && device.isPaired && readChannel(device, uuid, &channelID);
         BOOL found = cached;
         if (!cached) {
             fprintf(stderr, "EW_PHASE discovery\n");
@@ -184,7 +189,7 @@ int main(int argc, const char **argv) {
             fprintf(stderr, "Selected device does not advertise the iAP2 RFCOMM service\n");
             return 6;
         }
-        fprintf(stderr, "EW_PHASE open\n");
+        fprintf(stderr, "%s\n", cached ? "EW_PHASE cache" : "EW_PHASE open");
         IOBluetoothRFCOMMChannel *channel = nil;
         status = [device openRFCOMMChannelAsync:&channel withChannelID:channelID delegate:bridge];
         if (status == kIOReturnSuccess) {

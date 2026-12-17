@@ -8,9 +8,12 @@ Desktop::Desktop(QString service) : backend(service) {
     applyTheme(this);
     stack->addWidget(chooser());
     stack->addWidget(workspace());
-    datum->setCurrentIndex(settings.value("map/gcj", false).toBool() ? 1 : 0);
+    datum->setEnabled(false); // 默认 OpenStreetMap 使用 WGS 84，只有自定义图层才需要选择坐标系。
     connect(datum, &QComboBox::currentIndexChanged, this,
-            [this] { settings.setValue("map/gcj", datum->currentData()); });
+            [this] {
+                map->setOffsetLayer(datum->currentData().toBool());
+                if (datum->isEnabled()) settings.setValue("map/gcj", datum->currentData());
+            });
     map->showFavorites = settings.value("map/favoritesVisible", true).toBool();
     connect(places, &Places::changed, this, [this] {
         favorites->setText(QString("%1 个地点").arg(map->favorites.size()));
@@ -20,7 +23,10 @@ Desktop::Desktop(QString service) : backend(service) {
     });
     places->refresh();
 
-    connect(devices, &QComboBox::currentIndexChanged, this, &Desktop::controls);
+    connect(devices, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (index >= 0) preferred = device();
+        controls();
+    });
     connect(devices, &QComboBox::activated, this, [this](int index) {
         if (index >= 0 && mode == "classic") {
             connectDevice();
@@ -45,7 +51,15 @@ Desktop::Desktop(QString service) : backend(service) {
             }
         });
     });
-    for (auto field : {lat, lon, code, port}) {
+    for (auto field : {lat, lon}) {
+        connect(field, &QLineEdit::textChanged, this, [this] {
+            if (auto p = coords()) map->choose(*p, false);
+            else map->clearDraft();
+            controls();
+        });
+        connect(field, &QLineEdit::returnPressed, this, [this] { view->click(); });
+    }
+    for (auto field : {code, port}) {
         connect(field, &QLineEdit::textChanged, this, &Desktop::controls);
     }
     connect(transport, &QComboBox::currentIndexChanged, this, &Desktop::controls);
@@ -113,8 +127,12 @@ bool Desktop::ready(bool recover) const {
         if (current.isEmpty()) {
             return false;
         }
-        if (recover && current["active"].toBool()) {
-            return true;
+        const auto attached = current["transport"].toString();
+        if (!attached.isEmpty()) {
+            // 与 Software::run 一致，恢复沿用已打开的链路，改点不能隐式切换链路。
+            if (recover) return true;
+            if (link != "auto" && link != attached) return false;
+            link = attached;
         }
         bool available =
             (row["usb"].toBool() && link != "Network") || (row["wifi"].toBool() && link != "USB");
@@ -129,6 +147,12 @@ bool Desktop::ready(bool recover) const {
 }
 void Desktop::controls() {
     bool sw = mode == "software", classic = mode == "classic", reverse = mode == "reverse";
+    // 六位接收码仅属于当前手机和蓝牙角色，不能跟随列表行号切换到其他设备。
+    if (codeDevice != device()) {
+        codeDevice = device();
+        const QSignalBlocker block(code);
+        code->clear();
+    }
     bool selected = devices->currentIndex() >= 0 && !busy;
     const auto &s = backend.state;
     bool linked = !s["classic"].toString().isEmpty() || !s["central"].toString().isEmpty();
@@ -169,7 +193,9 @@ void Desktop::controls() {
         remoteCode->clear();
     }
     prepare->setVisible(sw && row["usb"].toBool());
-    prepare->setEnabled(selected && row["usb"].toBool());
+    const bool activeLocation = sw && session()["active"].toBool();
+    prepare->setEnabled(selected && row["usb"].toBool() && !activeLocation);
+    prepare->setToolTip(activeLocation ? "请先恢复定位，再启用 Wi-Fi。" : QString());
     devices->setAccessibleName(classic ? "已有iPhone连接" : "目标设备");
     devices->setPlaceholderText(classic ? (catalog.isEmpty() ? "暂无设备" : "选择 iPhone") : "请选择设备");
     targetName->setText(row["name"].toString("尚未选择"));
@@ -219,13 +245,13 @@ void Desktop::controls() {
                                       : prompts[2]);
     }
     apply->setEnabled(selected && valid && canSend);
+    apply->setToolTip(activeLocation && !canSend ? "请先恢复原始定位，或切回当前会话使用的连接方式。" : QString());
     clear->setEnabled(selected && ready(true));
     clear->setText(sw || classic ? "恢复原始定位" : "清除蓝牙位置");
     back->setEnabled(!busy);
 }
 void Desktop::enter(const QString &next) {
     ++epoch;
-    preferred.clear();
     pairing = false;
     mode = next;
     {
@@ -237,6 +263,7 @@ void Desktop::enter(const QString &next) {
         }
     }
     populate({});
+    preferred.clear();
     reveal->setChecked(false);
     tabs->setCurrentIndex(1);
     scanResult->clear();
@@ -266,8 +293,8 @@ void Desktop::job(QJsonObject request, Reply done) {
 
 void Desktop::populate(const QJsonArray &list) {
     QSignalBlocker a(devices), b(software);
-    auto old = preferred.isEmpty() ? device() : preferred;
-    preferred.clear();
+    // 连续刷新时保留原设备 ID，直到明确选择另一台或切换模式。名称相同也不能自动换机。
+    if (preferred.isEmpty()) preferred = device();
     if (list != rows || list.size() != catalog.size()) {
         if (devices->view()->isVisible()) {
             devices->hidePopup();
@@ -305,7 +332,8 @@ void Desktop::populate(const QJsonArray &list) {
         }
         software->setFixedHeight(qBound(1, int(list.size()), 3) * 52 + 2);
     }
-    int index = old.isEmpty() ? (list.size() == 1 && mode != "classic" ? 0 : -1) : devices->findData(old);
+    int index = preferred.isEmpty() ? (list.size() == 1 && mode != "classic" ? 0 : -1) : devices->findData(preferred);
+    if (index >= 0) preferred = devices->itemData(index).toString();
     if (devices->currentIndex() != index) {
         devices->setCurrentIndex(index);
     }
@@ -441,6 +469,7 @@ void Desktop::send(bool recover) {
                            ? "请确认已在目标手机的「设置 → 隐私与安全性 → "
                              "定位服务」关闭定位。发送后，请重新打开手机定位服务，查看新的位置。"
                            : "本次将更新手机应用内的蓝牙位置标记。";
+        text.prepend(QString("目标设备：%1\n选点：%2\n\n").arg(devices->currentText(), point->display()));
         if (!confirm(this, "发送选点前请确认", text, "我已知晓",
                      "需要恢复时，点击「" + clear->text() + "」。")) {
             return;

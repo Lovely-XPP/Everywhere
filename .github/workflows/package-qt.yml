@@ -56,6 +56,13 @@ jobs:
           ifw: ${{ inputs.format != 'deploy' && 'true' || 'false' }}
       - uses: ./.github/actions/prepare-mfi
         if: env.EVERYWHERE_BUNDLE_MFI_IDENTITY == '1'
+      - name: Prepare native OpenSSL for MSVC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install openssl:x64-windows-static-md
+          if ($LASTEXITCODE) { throw "OpenSSL installation failed" }
+          "OPENSSL_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows-static-md" >> $env:GITHUB_ENV
       - name: Build, deploy and verify Windows Release
         if: runner.os == 'Windows'
         shell: pwsh

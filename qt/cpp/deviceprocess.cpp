@@ -1,11 +1,16 @@
 #include "desktop.h"
 
 DeviceProcess::DeviceProcess(QString service) : service(std::move(service)) {
-#ifndef EVERYWHERE_PACKAGE
     if (this->service.isEmpty()) {
+#ifdef EVERYWHERE_SERVICE
         this->service = QString::fromUtf8(EVERYWHERE_SERVICE);
-    }
+#else
+        this->service = QCoreApplication::applicationDirPath() + "/EverywhereService";
+#ifdef Q_OS_WIN
+        this->service += ".exe";
 #endif
+#endif
+    }
     connect(&process, &QProcess::readyReadStandardOutput, this, &DeviceProcess::read);
     connect(&process, &QProcess::finished, this, [this] {
         read();
@@ -26,39 +31,6 @@ DeviceProcess::~DeviceProcess() {
     }
 }
 void DeviceProcess::call(QJsonObject request, Reply reply) {
-    if (!running()) {
-        if (!interrupted.isEmpty()) {
-            request["interrupted"] = QJsonArray::fromStringList(interrupted.values());
-        }
-        auto env = QProcessEnvironment::systemEnvironment();
-        env.insert("PYTHONDONTWRITEBYTECODE", "1");
-        env.insert("PYTHONIOENCODING", "utf-8");
-        QString program;
-        QStringList args;
-#ifdef EVERYWHERE_PACKAGE
-        // 发布包可随目录移动。只有离屏测试会显式传入模拟服务脚本。
-        if (service.isEmpty()) {
-            program = QCoreApplication::applicationDirPath() + "/backend/EverywhereService";
-#ifdef Q_OS_WIN
-            program += ".exe";
-#endif
-        } else {
-            program = qEnvironmentVariable("EVERYWHERE_QT_PYTHON");
-            args = {"-u", service};
-        }
-#else
-        auto interpreter = qEnvironmentVariable("EVERYWHERE_QT_PYTHON", QString::fromUtf8(EVERYWHERE_PYTHON));
-        env.insert("EVERYWHERE_QT_PYTHON", interpreter);
-        auto helpers = QString::fromUtf8(EVERYWHERE_HELPERS);
-        if (!env.contains("EVERYWHERE_HELPERS") && QDir(helpers).exists()) {
-            env.insert("EVERYWHERE_HELPERS", helpers);
-        }
-        program = interpreter;
-        args = {"-u", service};
-#endif
-        process.setProcessEnvironment(env);
-        process.start(program, args);
-    }
     QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     request["id"] = id;
     pending.insert(id, std::move(reply));
@@ -66,8 +38,16 @@ void DeviceProcess::call(QJsonObject request, Reply reply) {
         (request.value("op") == "apply" || request.value("op") == "clear")) {
         mutations.insert(id, request.value("device").toString());
     }
+    if (!running()) {
+        if (!interrupted.isEmpty()) {
+            request["interrupted"] = QJsonArray::fromStringList(interrupted.values());
+        }
+        process.start(service, QStringList{});
+        // FailedToStart 可能在 start 返回前同步触发并交付全部失败回执。
+        if (!pending.contains(id)) return;
+    }
     if (process.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n') < 0) {
-        pending.take(id)({}, "无法发送设备请求");
+        lost();
     }
 }
 void DeviceProcess::read() {
@@ -103,7 +83,7 @@ void DeviceProcess::lost() {
     mutations.clear();
     state = {};
     emit changed();
-    QString message = "设备辅助进程已退出，设备状态未知，请检查 Python 环境并重新连接后恢复定位。";
+    QString message = "设备辅助进程已退出，设备状态未知，请检查设备服务并重新连接后恢复定位。";
     auto callbacks = std::exchange(pending, {});
     if (callbacks.isEmpty()) {
         emit notice(message);

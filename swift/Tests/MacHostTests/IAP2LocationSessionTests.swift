@@ -70,6 +70,25 @@ final class IAP2LocationSessionTests: XCTestCase {
         XCTAssertTrue(result.contains("正忙"))
     }
 
+    /// SDP 查询失败、查不到服务和通道已断开分别提示，重试时也应保留系统错误码。
+    func testDiscoveryDoesNotReportAnEstablishedSessionDisconnect() {
+        let stage = "经典蓝牙已连接，正在查询 iAP2 服务"
+        let missing = IAP2LocationSession.failureMessage(type: "IAP2Error", detail: "iAP2 service unavailable", stage: stage)
+        XCTAssertTrue(missing.contains("未发现 iAP2 服务"))
+        XCTAssertFalse(missing.contains("中断"))
+        for retrying in [true, false] {
+            let result = IAP2LocationSession.failureMessage(type: "IAP2Error", detail: "EW_SDP_ERROR status=0xe00002d6",
+                                                            stage: stage, retrying: retrying)
+            XCTAssertTrue(result.contains("查询 iAP2 服务"))
+            XCTAssertTrue(result.contains("0xe00002d6"))
+            XCTAssertFalse(result.contains("中断"))
+        }
+        let denied = IAP2LocationSession.failureMessage(type: "IAP2Error", detail: "EW_SDP_ERROR status=0xe00002e2", stage: stage)
+        XCTAssertTrue(denied.contains("权限"))
+        let closed = IAP2LocationSession.failureMessage(type: "IAP2Error", detail: "RFCOMM 已断开", stage: "正在检测")
+        XCTAssertEqual(closed, "RFCOMM 已断开")
+    }
+
     func testFailureDescriptionsSeparateControllerAndAuthentication() {
         let controller = IAP2LocationSession.failureMessage(type: "RuntimeError", detail: "Unable to read the local Bluetooth controller address", stage: "正在建立会话")
         let credentials = IAP2LocationSession.failureMessage(type: "RuntimeError", detail: "Accessory authentication required; no credential configured", stage: "握手")
@@ -114,8 +133,11 @@ final class IAP2LocationSessionTests: XCTestCase {
         for _ in 0..<100 where !session.needsResume || session.reconnecting { try await Task.sleep(for: .milliseconds(25)) }
         XCTAssertTrue(session.needsResume)
         XCTAssertNil(session.acknowledgedPoint)
-        session.preparePointSend(point, jitter: true, radiusMeters: 7.5)?()
+        var accepted = 0
+        session.preparePointSend(point, jitter: true, radiusMeters: 7.5, onAccepted: { accepted += 1 })?()
+        XCTAssertEqual(accepted, 0)
         for _ in 0..<100 where session.needsResume { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(accepted, 1)
         let data = try Data(contentsOf: folder.appendingPathComponent("resume.json"))
         let request = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Double])
         XCTAssertEqual(request, ["latitude": 12.5, "longitude": 30, "generation": 1, "jitter": 1, "jitter_radius": 7.5])

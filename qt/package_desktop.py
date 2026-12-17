@@ -15,7 +15,6 @@ from app_version import VERSION
 
 SRC = Path(__file__).resolve().parent
 ROOT = SRC.parent
-MODERN = ROOT / "swift/Host/ModernBackend"
 IAP2 = ROOT / "swift/Host/IAP2Client"
 WINDOWS = sys.platform == "win32"
 EXE = ".exe" if WINDOWS else ""
@@ -47,27 +46,11 @@ def binarycreator():
     raise SystemExit("找不到 Qt Installer Framework，请设置 BINARYCREATOR 或只构建 deploy")
 
 
-def prepare_python(work, prepared):
-    """为设备服务准备隔离的 CPython 3.13 环境，不安装 Python Qt。"""
-    python = prepared
-    if not python:
-        env = work / "venv"
-        run(sys.executable, "-m", "venv", env)
-        python = env / ("Scripts/python.exe" if WINDOWS else "bin/python")
-        run(python, "-m", "pip", "install", "-r", SRC / "device-requirements.txt", "PyInstaller>=6.12,<7")
-    python = python.absolute()
-    run(python, "-c", "import ssl,sys,PyInstaller; assert sys.version_info[:2]==(3,13) and ssl.HAS_PSK")
-    run(python, "-m", "pip", "check")
-    run(python, "-B", "-m", "unittest", "qt.tests.test_protocol", "qt.tests.test_bluetooth",
-        "qt.tests.test_platforms", "qt.tests.test_signer", cwd=ROOT, timeout=180)
-    return python
-
-
-def deploy(work, python, stage):
+def deploy(work, stage):
     """以单配置 Ninja 构建并测试 Release，再由 Qt 的 CMake 部署脚本收集运行依赖。"""
     build = work / "build"
     options = ["-DCMAKE_BUILD_TYPE=Release", "-DEVERYWHERE_PACKAGE=ON", "-DEVERYWHERE_TESTS=ON",
-               "-DCMAKE_INSTALL_LIBDIR=lib", f"-DEVERYWHERE_PYTHON={python.as_posix()}"]
+               "-DCMAKE_INSTALL_LIBDIR=lib"]
     if os.getenv("QT_ROOT_DIR"):
         kit = Path(os.environ["QT_ROOT_DIR"]).resolve()
         options.append(f"-DCMAKE_PREFIX_PATH={kit.as_posix()}")
@@ -88,32 +71,6 @@ def deploy(work, python, stage):
         raise RuntimeError("部署目录混入 Qt Debug 库")
 
 
-def freeze_service(work, python, backend):
-    """仅冻结设备服务。各入口为独立的启动文件，共享同目录下的 _internal。"""
-    args = ["--paths", MODERN, "--paths", IAP2 / "src", "--hidden-import", "portable_location",
-            "--recursive-copy-metadata", "pymobiledevice3", "--collect-data", "pymobiledevice3",
-            "--collect-data", "developer_disk_image", "--collect-submodules", "pmd_pytcp",
-            "--copy-metadata", "keyring", "--exclude-module", "pytest", "--exclude-module", "IPython",
-            "--exclude-module", "PySide6"]
-    if WINDOWS:
-        site = Path(subprocess.check_output(
-            [python, "-c", "import sysconfig;print(sysconfig.get_path('purelib'))"], text=True).strip())
-        wintun = Path("pytun_pmd3/wintun")
-        for path, kind in [(wintun / "bin/amd64/wintun.dll", "binary"), (wintun / "LICENSE.txt", "data")]:
-            args += [f"--add-{kind}", f"{site / path}:{path.parent.as_posix()}"]
-        args += ["--collect-submodules", "bleak.backends.winrt", "--hidden-import", "keyring.backends.Windows"]
-    else:
-        args += ["--collect-submodules", "bleak.backends.bluezdbus", "--hidden-import", "keyring.backends.SecretService"]
-    run(python, "-m", "PyInstaller", "--noconfirm", "--noupx", "--onedir", "--console",
-        "--name", "EverywhereService", "--distpath", work / "dist", "--workpath", work / "freeze",
-        "--specpath", work, *args, SRC / "service_entry.py", cwd=work)
-    backend.mkdir(exist_ok=True)
-    for entry in (work / "dist/EverywhereService").iterdir():
-        entry.rename(backend / entry.name)
-    for helper in (["EverywhereWorker"] if WINDOWS else ["EverywhereWorker", "rfcomm", "EverywhereGatt"]):
-        shutil.copy2(backend / SERVICE, backend / (helper + EXE))
-
-
 def resources(stage, identity):
     """配件身份按选项单独复制。许可证和对应源码只从列出的项目文件中收集。"""
     for name in identity:
@@ -124,16 +81,10 @@ def resources(stage, identity):
     notices.mkdir(parents=True)
     for name in ("NOTICE", "LICENSE"):
         shutil.copyfile(IAP2 / name, notices / name)
-    patterns = ["package-windows.ps1", "package-linux.sh", "qt/CMakeLists.txt", "qt/*.py",
-                "qt/device-requirements.txt", "qt/requirements.txt", "qt/tests/test_protocol.py",
-                "qt/tests/test_bluetooth.py", "qt/tests/test_platforms.py", "qt/tests/test_signer.py",
-                "qt/README.md", "qt/ifw/*.qs", "qt/native/*.cpp", "qt/cpp/*.cpp", "qt/cpp/*.h",
-                "qt/cpp/*.cmake", "qt/cpp/*.qss", "qt/cpp/*.inc", "qt/cpp/CMakeLists.txt", "qt/cpp/*.in",
-                "qt/cpp/tests/*.cpp", "qt/cpp/tests/*.py",
-                "qt/cpp/android/AndroidManifest.xml", "swift/Host/IAP2Client/src/**/*.py",
-                "swift/Host/IAP2Client/main.py", "swift/Host/IAP2Client/NOTICE", "swift/Host/IAP2Client/LICENSE",
-                "swift/Host/IAP2Client/README.md", "swift/Host/ModernBackend/*.py",
-                "swift/Host/ModernBackend/requirements.txt"]
+    patterns = ["qt/CMakeLists.txt", "qt/VERSION", "qt/README.md", "qt/ifw/*.qs", "qt/native/*.cpp",
+                "qt/cpp/**/*.cpp", "qt/cpp/**/*.h", "qt/cpp/*.cmake", "qt/cpp/*.qss", "qt/cpp/*.inc",
+                "qt/cpp/CMakeLists.txt", "qt/cpp/*.in", "qt/cpp/android/AndroidManifest.xml",
+                "swift/Host/IAP2Client/NOTICE", "swift/Host/IAP2Client/LICENSE", "swift/Host/IAP2Client/README.md"]
     with tarfile.open(notices / "source.tar.gz", "w:gz") as archive:
         for pattern in patterns:
             for path in sorted(ROOT.glob(pattern)):
@@ -160,12 +111,16 @@ def smoke_test(stage, identity, work):
     check_identity(stage, identity)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("QT_", "EVERYWHERE_", "PYTHON", "LD_LIBRARY_PATH", "QML"))}
-    env.update(QT_QPA_PLATFORM="offscreen", PYTHONUTF8="1")
+    env.update(QT_QPA_PLATFORM="offscreen")
     if WINDOWS:
         env["PATH"] = os.pathsep.join([os.environ["SystemRoot"] + r"\System32", os.environ["SystemRoot"]])
     else:
         env["PATH"] = "/usr/bin:/bin"
-    backend = stage / "bin/backend"
+    backend = stage / "bin"
+    for path in stage.rglob("*"):
+        if (path.suffix.lower() in {".py", ".pyc", ".pyw", ".pyo", ".pyd", ".pyz"} or
+                path.name.lower().startswith(("python", "libpython", "_internal", "__pycache__", "pyside", "pymobiledevice"))):
+            raise RuntimeError(f"成品混入了脚本或解释器 {path}")
     verify = ["--verify-bundle"] if "identity.pk8" in identity else []
     actual = subprocess.check_output([stage / "bin" / APP, "--version"], cwd=work, env=env,
                                      text=True, timeout=30).strip()
@@ -258,7 +213,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=("deploy", "ifw", "all"), default="all")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "Build/Exports")
-    parser.add_argument("--prepared-python", type=Path, help="已安装设备依赖和 PyInstaller 的解释器")
     parser.add_argument("--without-key", action="store_true", help="仅包含配件证书")
     args = parser.parse_args()
     if sys.platform not in ("win32", "linux") or not ARCH or (WINDOWS and ARCH != "x64"):
@@ -273,11 +227,8 @@ def main():
             parser.error(f"缺少或为空：asset/mfi/{name}")
     with tempfile.TemporaryDirectory(prefix="Everywhere-") as directory:
         work = Path(directory).resolve()
-        os.environ.update(PYTHONDONTWRITEBYTECODE="1", PYINSTALLER_CONFIG_DIR=str(work / "cache"))
-        python = prepare_python(work, args.prepared_python)
         stage = work / "Everywhere"
-        deploy(work, python, stage)
-        freeze_service(work, python, stage / "bin/backend")
+        deploy(work, stage)
         export_packages(stage, identity, args.format, args.output_dir, creator)
 
 

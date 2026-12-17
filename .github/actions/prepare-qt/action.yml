@@ -18,7 +18,7 @@ runs:
         sudo apt-get install -y --no-install-recommends ninja-build binutils patchelf libgl1-mesa-dev \
           libegl1 libfontconfig1 dbus-daemon libdbus-1-3 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
           libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 \
-          libusb-1.0-0 libssl-dev libwayland-cursor0 libwayland-egl1
+          libusb-1.0-0 libssl-dev libbluetooth-dev libglib2.0-dev libwayland-cursor0 libwayland-egl1
     - name: Install Qt 6.10.3
       shell: bash
       env:
@@ -39,7 +39,7 @@ runs:
           arch=linux_gcc_64
           kit=gcc_64
         fi
-        aqt install-qt "$host" desktop "$QT_VERSION" "$arch" -O "$root"
+        aqt install-qt "$host" desktop "$QT_VERSION" "$arch" -m qtconnectivity -O "$root"
         echo "QT_ROOT_DIR=$root/$QT_VERSION/$kit" >> "$GITHUB_ENV"
         if [[ "$TARGET" == android ]]; then
           aqt install-qt all_os android "$QT_VERSION" android_arm64_v8a -m qtconnectivity -O "$root"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// 移植自 swift/Host/IAP2Client/src/accessory_location，见同目录上游 NOTICE 和 LICENSE。
+// 移植自 accessory-location，见 swift/Host/IAP2Client 的 NOTICE 和 LICENSE。
 #pragma once
 #include "point.h"
 
@@ -22,22 +22,30 @@ class Link final : public QObject {
     Q_OBJECT
   public:
     using Signer = std::function<QByteArray(const QByteArray &)>;
-    Link(QByteArray address, QByteArray certificate, Signer signer);
+    /// BAA 提供方须附带中间证书。默认使用 MFi 的固定长度挑战与签名。
+    Link(QByteArray address, QByteArray certificate, Signer signer, QByteArray intermediate = {});
     void start();
     void feed(const QByteArray &data);
-    void submit(Target next);
+    /// 返回当前连接是否接受了有效选点。链路回执仍由 protocolEvent 单独报告。
+    bool submit(Target next);
   signals:
     void write(QByteArray data);
+    /// 已收到完整的 iAP2 检测应答，此后握手或认证失败不再归因于缓存通道。
+    void detected();
+    /// 结构化链路事件，回执中的度数对应已获确认的数据包。
+    void protocolEvent(QJsonObject data);
     void status(QString text, bool ready);
-    void failed(QString error);
+    /// transient 为真时桌面端可以重建连接。协议不匹配和认证拒绝需要用户处理。
+    void failed(QString error, bool transient);
 
   private:
     enum Phase { Idle, Detect, Handshake, Connected, Failed } phase = Idle;
     struct Outgoing {
         QByteArray data;
         bool location;
+        Point sent{};
     };
-    QByteArray address, certificate, rx, messages, payload;
+    QByteArray address, certificate, intermediate, rx, messages, payload;
     Signer sign;
     QQueue<Outgoing> outgoing;
     QTimer retry, authentication, periodic;
@@ -47,7 +55,7 @@ class Link final : public QObject {
     bool identified = false, authenticated = false;
     std::optional<Target> target;
     QMap<int, qint64> intervals, last;
-    void fail(QString error);
+    void fail(QString error, bool transient = false);
     void report(QString text);
     void transmit();
     void pump();

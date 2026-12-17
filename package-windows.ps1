@@ -3,8 +3,7 @@
 param(
     [ValidateSet('all', 'deploy', 'ifw')][string]$Format = 'all',
     [switch]$EmbedMfiKey = $true,
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'Build/Exports'),
-    [string]$PreparedPython
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'Build/Exports')
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -20,7 +19,6 @@ if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') {throw 'Select the x64 Native Tools comma
 $arguments = @('-B', (Join-Path $PSScriptRoot 'qt/package_desktop.py'),
                '--format', $Format.ToLowerInvariant(), '--output-dir', $OutputDirectory)
 if (!$EmbedMfiKey) { $arguments += '--without-key' }
-if ($PreparedPython) { $arguments += @('--prepared-python', $PreparedPython) }
 if ($env:EVERYWHERE_QT_PYTHON) {
     & $env:EVERYWHERE_QT_PYTHON @arguments
 } else {

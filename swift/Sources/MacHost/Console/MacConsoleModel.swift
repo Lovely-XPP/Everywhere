@@ -4,7 +4,6 @@ import CoreLocation
 import DeviceBackend
 import HostSession
 import RemoteControl
-import ModernHelper
 import ScenarioKit
 
 /// Mac 控制台可选择的设备定位后端；具体设备组合的兼容性尚待真机实测。
@@ -110,6 +109,7 @@ final class MacConsoleModel: ObservableObject {
          portableExecutable: URL? = MacConsoleModel.bundledDeviceTool,
          attachedDevices: @escaping @Sendable () async throws -> [PortableDevice] = { try await PortableDevice.attached() }) {
         self.portableExecutable = portableExecutable
+        self.modernHelperURL = portableExecutable
         self.attachedDevices = attachedDevices
         self.automaticBackend = automaticBackend
     }
@@ -122,8 +122,8 @@ final class MacConsoleModel: ObservableObject {
     @Published var selectedDeviceID: String?
     /// 默认通过 Xcode 发现已配对的 USB 和 Wi-Fi 真机，用户也可显式选择其他路径。
     @Published private(set) var backendMode = ConsoleBackendMode.automatic
-    /// 现代模式选定的 Python 可执行文件，nil 表示尚未配置。
-    @Published private(set) var modernPythonURL: URL?
+    /// 现代模式选定的 DeviceLocation 可执行文件，nil 表示尚未配置。
+    @Published private(set) var modernHelperURL: URL?
     /// 现代模式待确认的目标标识，不是设备发现或配对凭据。
     @Published var manualDeviceID = ""
     /// 后端配置错误说明。
@@ -168,13 +168,13 @@ final class MacConsoleModel: ObservableObject {
     /// 切换后端模式会重建空闲会话，仅当所有设备均无活动或未知会话时允许。
     var canChangeBackendMode: Bool { !isBusy && devices.values.allSatisfy { $0.status == .idle } }
 
-    /// 修改现代 Python 路径不会销毁现有会话；只有无命令在执行时允许配置。
-    var canChangePython: Bool { !isBusy && backendMode == .modern }
+    /// 修改现代 DeviceLocation 路径不会销毁现有会话；只有无命令在执行时允许配置。
+    var canChangeHelper: Bool { !isBusy && backendMode == .modern }
 
     /// 现代模式的目标标识输入经格式校验之后才可加入列表，仍必须由用户自行确认设备及连接。
     var canAddManualTarget: Bool {
-        !isBusy && backendMode == .modern && modernPythonURL != nil &&
-            ModernHelperResource.scriptURL != nil && hasValidManualDeviceID
+        !isBusy && backendMode == .modern && modernHelperURL != nil &&
+            hasValidManualDeviceID
     }
 
     /// 统一 ASCII UDID 大小写，避免同一设备建立多个会话；实际标识由 helper 校验。
@@ -547,20 +547,16 @@ final class MacConsoleModel: ObservableObject {
         }
     }
 
-    /// 更新现代模式后续启动 helper 时使用的 Python 可执行文件。
+    /// 更新现代模式后续启动 helper 时使用的 DeviceLocation 可执行文件。
     /// 不会替换现有活动 helper，也不会清除会话门禁；未知状态仍须明确清除。
-    /// - Parameter url: 用户通过系统文件选择器指定的已安装解释器 URL。
-    func changePythonURL(_ url: URL) async {
-        guard canChangePython else { return }
-        guard let scriptURL = ModernHelperResource.scriptURL else {
-            configurationError = "未找到内置的现代 USB helper 资源。"
-            return
-        }
+    /// - Parameter url: 用户通过系统文件选择器指定的已安装定位程序 URL。
+    func changeHelperURL(_ url: URL) async {
+        guard canChangeHelper else { return }
         var isDirectory: ObjCBool = false
         guard url.isFileURL,
               FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
               !isDirectory.boolValue, FileManager.default.isExecutableFile(atPath: url.path) else {
-            configurationError = "请选择本机已有的可执行 Python 文件。"
+            configurationError = "请选择本机已有的可执行 DeviceLocation 文件。"
             return
         }
         configurationError = nil
@@ -571,23 +567,22 @@ final class MacConsoleModel: ObservableObject {
         var failures: [String] = []
         for (id, backend) in modernBackends {
             do {
-                try await backend.updatePaths(pythonURL: url, scriptURL: scriptURL)
+                try await backend.updateExecutable(executable: url)
             } catch {
                 failures.append("\(id)：\(error.localizedDescription)")
             }
         }
         if failures.isEmpty {
-            modernPythonURL = url
+            modernHelperURL = url
         } else {
-            configurationError = "部分设备路径更新失败；请重新选择可用的解释器。\n" + failures.joined(separator: "\n")
+            configurationError = "部分设备路径更新失败；请重新选择可用的定位程序。\n" + failures.joined(separator: "\n")
         }
     }
 
     /// 在现代模式添加或重新确认用户输入的目标设备标识。
     /// 同一设备继续使用原有会话协调器，包括未知状态，不自动重放设点请求。
     func addManualTarget() async {
-        guard canAddManualTarget, let pythonURL = modernPythonURL,
-              let scriptURL = ModernHelperResource.scriptURL else { return }
+        guard canAddManualTarget, let executable = modernHelperURL else { return }
         let id = normalizedManualDeviceID
         let generation = backendConfigurationGeneration
         let revision = connectionGeneration
@@ -603,7 +598,7 @@ final class MacConsoleModel: ObservableObject {
         }
         discoveryError = nil
         if sessions[id] == nil {
-            let backend = ModernLocationBackend(pythonURL: pythonURL, scriptURL: scriptURL) { [weak self] in
+            let backend = ModernLocationBackend(executable: executable, transport: .usb) { [weak self] in
                 Task { @MainActor in
                     guard let self, self.backendConfigurationGeneration == generation else { return }
                     await self.markUnavailable(id)

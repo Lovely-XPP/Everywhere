@@ -57,69 +57,156 @@ class Session final : public QThread {
     QString device, error;
     QByteArray address;
   signals:
-    void target(Iap2::Target target);
+    void target(Iap2::Target target, QString name);
+    void accepted(Place place);
     void progress(QString text, bool ready);
+    void cancelled();
 
   private:
+    const QBluetoothUuid service{QUuid("00000000-deca-fade-deca-deafdecacafe")};
+    enum class Next { Stop, Refresh, Retry };
+    struct Failure {
+        QString message;
+        Next next = Next::Stop;
+    };
+
+    /// 所选设备的系统通道不可用时，仅查询这台手机。缺少服务及权限拒绝不再重试。
+    Failure refreshService() {
+        QBluetoothServiceDiscoveryAgent agent;
+        const QBluetoothAddress remote(device);
+        if (remote.isNull() || !agent.setRemoteAddress(remote)) return {"所选 iPhone 蓝牙地址无效。"};
+        agent.setUuidFilter(service);
+        QEventLoop loop;
+        QTimer deadline;
+        deadline.setSingleShot(true);
+        bool found = false, done = false;
+        Failure result;
+        auto finish = [&](Failure reason) {
+            if (done) return;
+            done = true;
+            result = reason;
+            loop.quit();
+        };
+        connect(this, &Session::cancelled, &loop, &QEventLoop::quit);
+        connect(&deadline, &QTimer::timeout, &loop, [&] { finish({"查询 iAP2 服务超时", Next::Retry}); });
+        connect(&agent, &QBluetoothServiceDiscoveryAgent::serviceDiscovered, &loop,
+                [&](const QBluetoothServiceInfo &info) {
+            if (info.device().address() == remote &&
+                (info.serviceUuid() == service || info.serviceClassUuids().contains(service))) found = true;
+        });
+        connect(&agent, &QBluetoothServiceDiscoveryAgent::finished, &loop, [&] {
+            if (found) finish({});
+            else finish({"未发现 iAP2 服务，请解锁 iPhone 并核对蓝牙配对记录。"});
+        });
+        connect(&agent, &QBluetoothServiceDiscoveryAgent::errorOccurred, &loop,
+                [&](QBluetoothServiceDiscoveryAgent::Error code) {
+            if (code == QBluetoothServiceDiscoveryAgent::MissingPermissionsError)
+                finish({"查询 iAP2 服务需要附近设备权限。"});
+            else if (code == QBluetoothServiceDiscoveryAgent::PoweredOffError)
+                finish({"请先在 Android 系统设置中打开蓝牙。"});
+            else finish({QString("查询 iAP2 服务失败（%1）").arg(int(code)),
+                         code == QBluetoothServiceDiscoveryAgent::InputOutputError ? Next::Retry : Next::Stop});
+        });
+        emit progress("正在重新查询所选 iPhone 的 iAP2 服务…", false);
+        deadline.start(35000);
+        agent.start(QBluetoothServiceDiscoveryAgent::FullDiscovery);
+        if (!done && !isInterruptionRequested()) loop.exec();
+        agent.stop();
+        return result;
+    }
+
+    /// 每次尝试使用独立的 Socket、协议与坐标队列。只有检测应答完成后才进入握手阶段。
+    Failure connectOnce(Identity &identity, const QByteArray &certificate, bool refreshed) {
+        QBluetoothSocket socket(QBluetoothServiceInfo::Protocol::RfcommProtocol);
+        socket.setPreferredSecurityFlags(QBluetooth::Security::Authentication | QBluetooth::Security::Encryption);
+        Iap2::Link link(address, certificate, [&](const QByteArray &digest) { return identity.sign(digest); });
+        QEventLoop loop;
+        QTimer connecting, writing;
+        connecting.setSingleShot(true);
+        writing.setSingleShot(true);
+        bool opened = false, detected = false;
+        Failure failure;
+        auto fail = [&](QString reason, Next next) {
+            if (failure.message.isEmpty()) failure = {reason, next};
+            loop.quit();
+        };
+        auto transport = [&](const QString &reason) {
+            fail(reason, !refreshed && !detected ? Next::Refresh : Next::Retry);
+        };
+        connect(this, &Session::cancelled, &loop, &QEventLoop::quit);
+        connect(&connecting, &QTimer::timeout, &loop, [&] { transport("打开 RFCOMM 通道超时"); });
+        connect(&writing, &QTimer::timeout, &loop, [&] { transport("RFCOMM 写入超时"); });
+        connect(&socket, &QBluetoothSocket::errorOccurred, &loop, [&](QBluetoothSocket::SocketError code) {
+            using Error = QBluetoothSocket::SocketError;
+            if (code == Error::MissingPermissionsError) fail("请允许访问附近设备后重新连接。", Next::Stop);
+            else if (code == Error::UnsupportedProtocolError) fail("本机不支持 RFCOMM。", Next::Stop);
+            else if (code == Error::HostNotFoundError) fail("找不到所选 iPhone，请核对配对状态。", Next::Stop);
+            else if (code == Error::ServiceNotFoundError)
+                fail("未发现 iAP2 服务。", refreshed ? Next::Stop : Next::Refresh);
+            else transport((opened ? "RFCOMM 通信失败 · " : "RFCOMM 通道打开失败 · ") + socket.errorString());
+        });
+        connect(&socket, &QBluetoothSocket::disconnected, &loop, [&] {
+            transport(opened ? "RFCOMM 连接中断" : "RFCOMM 通道未能打开");
+        });
+        connect(&socket, &QBluetoothSocket::connected, &loop, [&] {
+            connecting.stop();
+            opened = true;
+            link.start();
+        });
+        connect(&socket, &QIODevice::readyRead, &loop, [&] { link.feed(socket.readAll()); });
+        connect(&socket, &QIODevice::bytesWritten, &loop, [&] {
+            if (!socket.bytesToWrite()) writing.stop();
+        });
+        connect(&link, &Iap2::Link::detected, &loop, [&] { detected = true; });
+        connect(&link, &Iap2::Link::failed, &loop, [&](QString reason, bool transient) {
+            if (!detected && !refreshed) fail(reason, Next::Refresh);
+            else fail(reason, transient ? Next::Retry : Next::Stop);
+        });
+        connect(&link, &Iap2::Link::status, this, &Session::progress, Qt::DirectConnection);
+        connect(this, &Session::target, &link, [this, &link](Iap2::Target target, QString name) {
+            if (!isInterruptionRequested() && link.submit(target)) emit accepted({name, target.point});
+        }, Qt::QueuedConnection);
+        connect(&link, &Iap2::Link::write, &loop, [&](const QByteArray &data) {
+            if (isInterruptionRequested()) return;
+            if (socket.write(data) != data.size()) transport("RFCOMM 写入失败 · " + socket.errorString());
+            else if (socket.bytesToWrite() && !writing.isActive()) writing.start(15000);
+        });
+        emit progress(refreshed ? "已找到 iAP2 服务，正在打开 RFCOMM 通道…" : "正在通过系统连接 iAP2 服务…", false);
+        connecting.start(35000);
+        socket.connectToService(QBluetoothAddress(device), service);
+        if (failure.message.isEmpty() && !isInterruptionRequested()) loop.exec();
+        socket.disconnect(&loop);
+        socket.abort();
+        return failure;
+    }
+
     void run() override {
-        auto certificate = resource("certificate.p7b");
+        const auto certificate = resource("certificate.p7b");
         Identity identity;
         if (!identity.load(certificate, resource("identity.pk8"))) {
             error = "配件证书与私钥不匹配或未随包提供。";
             return;
         }
-        if (isInterruptionRequested()) {
-            return;
-        }
-        QBluetoothSocket socket(QBluetoothServiceInfo::Protocol::RfcommProtocol);
-        socket.setPreferredSecurityFlags(QBluetooth::Security::Authentication |
-                                         QBluetooth::Security::Encryption);
-        Iap2::Link link(address, certificate,
-                        [&](const QByteArray &digest) { return identity.sign(digest); });
-        QTimer connecting, writing;
-        connecting.setSingleShot(true);
-        writing.setSingleShot(true);
-        auto fail = [this](const QString &text) {
-            if (error.isEmpty() && !isInterruptionRequested()) {
-                error = text;
-            }
-            quit();
-        };
-        connect(&connecting, &QTimer::timeout, &socket, [&] { fail("RFCOMM 连接超时"); });
-        connect(&writing, &QTimer::timeout, &socket, [&] { fail("RFCOMM 写入超时"); });
-        connect(&socket, &QBluetoothSocket::errorOccurred, &link, [&] { fail(socket.errorString()); });
-        connect(&socket, &QBluetoothSocket::disconnected, &link, [&] { fail("RFCOMM 连接中断"); });
-        connect(&socket, &QBluetoothSocket::connected, &link, [&] {
-            connecting.stop();
-            link.start();
-        });
-        connect(&socket, &QIODevice::readyRead, &link, [&] { link.feed(socket.readAll()); });
-        connect(&socket, &QIODevice::bytesWritten, &link, [&] {
-            if (!socket.bytesToWrite()) {
-                writing.stop();
-            }
-        });
-        connect(&link, &Iap2::Link::failed, &socket, fail);
-        connect(&link, &Iap2::Link::status, this, &Session::progress, Qt::DirectConnection);
-        connect(this, &Session::target, &link, &Iap2::Link::submit, Qt::QueuedConnection);
-        connect(&link, &Iap2::Link::write, &socket, [&](const QByteArray &data) {
-            if (isInterruptionRequested()) {
+        bool refresh = false;
+        int retries = 0;
+        while (!isInterruptionRequested()) {
+            auto result = refresh ? refreshService() : Failure{};
+            if (isInterruptionRequested()) return;
+            if (result.message.isEmpty()) result = connectOnce(identity, certificate, refresh);
+            if (isInterruptionRequested()) return;
+            if (result.next == Next::Stop || (result.next == Next::Retry && retries == 2)) {
+                error = result.message;
                 return;
             }
-            if (socket.write(data) != data.size()) {
-                fail(socket.errorString());
-            } else if (socket.bytesToWrite() && !writing.isActive()) {
-                writing.start(15000);
-            }
-        });
-        connecting.start(35000);
-        socket.connectToService(QBluetoothAddress(device),
-                                QBluetoothUuid(QUuid("00000000-deca-fade-deca-deafdecacafe")));
-        if (error.isEmpty() && !isInterruptionRequested()) {
-            exec();
+            refresh = true;
+            if (result.next == Next::Refresh) continue;
+            const int delay = retries++ ? 5 : 2;
+            emit progress(result.message + QString(" · %1 秒后重试同一台 iPhone（第 %2/2 次）").arg(delay).arg(retries), false);
+            QEventLoop wait;
+            connect(this, &Session::cancelled, &wait, &QEventLoop::quit);
+            QTimer::singleShot(delay * 1000, &wait, &QEventLoop::quit);
+            if (!isInterruptionRequested()) wait.exec();
         }
-        socket.disconnect(&link);
-        socket.abort();
     }
 };
 
@@ -163,6 +250,9 @@ class AndroidAccessory final : public Accessory {
         session->setParent(this);
         session->device = device;
         session->address = address;
+        connect(session, &Session::accepted, this, [this, origin = session](Place place) {
+            if (session == origin) emit accepted(place);
+        }, Qt::QueuedConnection);
         connect(
             session, &Session::progress, this,
             [this, origin = session](QString text, bool ready) {
@@ -178,15 +268,15 @@ class AndroidAccessory final : public Accessory {
         });
         session->start();
     }
-    void send(Iap2::Target target) override {
+    void send(Iap2::Target target, QString name) override {
         if (session) {
-            emit session->target(target);
+            emit session->target(target, name);
         }
     }
     void stop() override {
         if (session) {
             session->requestInterruption();
-            session->quit();
+            emit session->cancelled();
         }
     }
 };

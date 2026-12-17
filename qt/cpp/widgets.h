@@ -12,6 +12,8 @@ QPushButton *button(const QString &text, std::function<void()> action, const QSt
                     const QString &role = {});
 QVBoxLayout *column(QWidget *parent, int margin, int spacing);
 QScrollArea *scrollPage(QWidget *page);
+/// 键盘上方可见的窗口高度，单位为 Qt 逻辑像素。未弹出时返回完整窗口高度。
+int visibleInputHeight(const QWidget *window);
 struct Panel {
     QFrame *frame;
     QVBoxLayout *box;
@@ -73,7 +75,7 @@ class Dropdown final : public QComboBox {
 /// 两个平台分别保存开关和半径。关闭不清空半径，本次提交后修改只影响下次发送。
 class JitterSettings final : public QWidget {
   public:
-    explicit JitterSettings(QSettings &settings);
+    explicit JitterSettings(QSettings &settings, bool mobile = false);
     Switch *toggle;
     QDoubleSpinBox *radius;
 };

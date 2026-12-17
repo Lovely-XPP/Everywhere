@@ -16,10 +16,35 @@ void MapGlass::draw(QPainter &p, const QImage &surface, bool dark) {
         sampleRect = area;
         backdrop = surface.copy(area).scaled(qMax(1, width() / 10), qMax(1, height() / 10),
                                              Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        // 拖动、缩放和加载瓦片时底图持续变化，只在第二次使用同一背景时才分配缓存。
+        background = {};
+        drawBackground(p, dark);
+        return;
     }
+    const auto bounds = area.adjusted(-14, -14, 14, 18);
+    const auto scale = p.device()->devicePixelRatioF();
+    const QSize pixels(qCeil(bounds.width() * scale), qCeil(bounds.height() * scale));
+    // 高分屏上限制每个浮窗的缓存为 16 MiB，控件、文字和地图标记始终实时绘制。
+    if (qint64(pixels.width()) * pixels.height() > 4 * 1024 * 1024) {
+        background = {};
+        drawBackground(p, dark);
+        return;
+    }
+    if (background.isNull() || background.devicePixelRatio() != scale) {
+        background = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+        background.setDevicePixelRatio(scale);
+        background.fill(Qt::transparent);
+        QPainter layer(&background);
+        layer.translate(-bounds.topLeft());
+        drawBackground(layer, dark);
+    }
+    p.drawImage(bounds.topLeft(), background);
+}
+
+void MapGlass::drawBackground(QPainter &p, bool dark) {
     p.save();
     p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-    const auto r = QRectF(area).adjusted(.5, .5, -.5, -.5);
+    const auto r = QRectF(sampleRect).adjusted(.5, .5, -.5, -.5);
     const auto radius = qMin(22., r.height() / 2.);
     p.setPen(Qt::NoPen);
     for (int i = 12; i > 0; --i) {
@@ -81,6 +106,9 @@ LocationGuide::LocationGuide(QWidget *parent) : MapGlass(parent) {
     };
     connect(heading, &QToolButton::toggled, this, toggle);
     toggle(true);
+    constexpr int iconSize = 22;
+    const auto margins = box->contentsMargins();
+    const int rowWidth = maximumWidth() - margins.left() - margins.right();
     for (int index = 1; index <= 5; ++index) {
         if (index == 5) {
             auto line = new QFrame;
@@ -93,12 +121,17 @@ LocationGuide::LocationGuide(QWidget *parent) : MapGlass(parent) {
         if (index < 5) {
             auto number = label(QString::number(index), "guideIndex");
             number->setAlignment(Qt::AlignCenter);
-            number->setFixedSize(22, 22);
-            row->addWidget(number, 0, Qt::AlignTop);
+            number->setFixedSize(iconSize, iconSize);
+            row->addWidget(number, 0, Qt::AlignVCenter);
         } else {
-            row->addWidget(symbol("refresh", 22, QColor("#796bd8")));
+            row->addWidget(symbol("refresh", iconSize, QColor("#796bd8")));
         }
         auto caption = label("", index == 5 ? "recovery" : "guideStep", true);
+        // 按实际可用宽度换行，让 Qt 在字体或样式变化后重新计算行高。
+        caption->setFixedWidth(rowWidth - iconSize - row->spacing());
+        caption->setMinimumHeight(iconSize);
+        caption->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Minimum);
+        caption->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         steps.append(caption);
         row->addWidget(caption, 1);
         rows->addLayout(row);
@@ -117,20 +150,6 @@ void LocationGuide::setCompact(bool next) {
     }
 }
 
-void LocationGuide::fitSteps() {
-    for (auto caption : std::as_const(steps)) {
-        const int available = qMax(1, maximumWidth() - 32 - 22 - 9);
-        auto bounds = caption->fontMetrics().boundingRect(QRect(0, 0, available, 1000),
-                                                          Qt::TextWrapAnywhere, caption->text());
-        caption->setFixedHeight(std::max({22, bounds.height() + 2, caption->heightForWidth(available)}));
-    }
-    updateGeometry();
-    parentWidget()->update();
-}
-void LocationGuide::resizeEvent(QResizeEvent *event) {
-    QFrame::resizeEvent(event);
-    fitSteps();
-}
 void LocationGuide::configure(bool marker) {
     const QStringList rows = {
         "选择 / 连接设备", marker ? "无需关闭手机定位" : "关闭手机定位",
@@ -143,7 +162,8 @@ void LocationGuide::configure(bool marker) {
         steps[i]->setText(rows[i]);
         steps[i]->setAccessibleName(i < 4 ? QString("第 %1 步  ").arg(i + 1) + rows[i] : rows[i]);
     }
-    fitSteps();
+    updateGeometry();
+    parentWidget()->update();
 }
 
 // 仅用于桌面。手柄位于浮窗左沿，拖动时不向下方地图发送鼠标操作。
@@ -288,8 +308,46 @@ Point MapView::unproject(QPointF p, int level) {
     return {qRadiansToDegrees(std::atan(std::sinh(M_PI * (1 - 2 * qBound(0., p.y() / scale, 1.))))),
             (x - std::floor(x)) * 360 - 180};
 }
+void MapView::setOffsetLayer(bool enabled) {
+    const bool useOffset = enabled && pattern != osm;
+    if (offsetLayer == useOffset) return;
+    offsetLayer = useOffset;
+    changed();
+}
+
+// 与 Swift PlaceKit.MapDatum 使用相同的 GCJ-02 近似公式及适用范围。
+Point MapView::displayPoint(Point wgs) const {
+    if (!offsetLayer || wgs.lat < 0.8293 || wgs.lat > 55.8271 || wgs.lon < 72.004 || wgs.lon > 137.8347)
+        return wgs;
+    const double x = wgs.lon - 105, y = wgs.lat - 35;
+    auto waves = [](double v, double a, double b, double c, double d) {
+        return (a * std::sin(v * b * M_PI) + c * std::sin(v * d * M_PI)) * 2 / 3;
+    };
+    const double common = waves(x, 20, 6, 20, 2);
+    const double dy = -100 + 2*x + 3*y + 0.2*y*y + 0.1*x*y + 0.2*std::sqrt(std::abs(x)) + common
+                      + waves(y, 20, 1, 40, 1./3) + waves(y, 160, 1./12, 320, 1./30);
+    const double dx = 300 + x + 2*y + 0.1*x*x + 0.1*x*y + 0.1*std::sqrt(std::abs(x)) + common
+                      + waves(x, 20, 1, 40, 1./3) + waves(x, 150, 1./12, 300, 1./30);
+    constexpr double e = 0.006693421622965943, radius = 6378245.;
+    const double radians = qDegreesToRadians(wgs.lat);
+    const double factor = 1 - e * std::pow(std::sin(radians), 2);
+    return {wgs.lat + dy * 180 * factor * std::sqrt(factor) / (radius * (1-e) * M_PI),
+            wgs.lon + dx * 180 * std::sqrt(factor) / (radius * std::cos(radians) * M_PI)};
+}
+
+Point MapView::worldPoint(Point displayed) const {
+    if (!offsetLayer) return displayed;
+    auto point = displayed;
+    for (int i = 0; i < 8; ++i) {
+        auto projected = displayPoint(point);
+        if (projected.near(displayed, 1e-9)) break;
+        point.lat += displayed.lat - projected.lat;
+        point.lon += displayed.lon - projected.lon;
+    }
+    return point;
+}
 QPointF MapView::origin() const {
-    return project(center, z) - focusPoint();
+    return project(displayPoint(center), z) - focusPoint();
 }
 QString MapView::url(int level, int x, int y) const {
     return QString(pattern)
@@ -314,6 +372,7 @@ QList<MapView::Tile> MapView::visible() const {
 }
 void MapView::layer(const QString &source, const QString &credit) {
     pattern = source;
+    offsetLayer = false;
     attribution = credit;
     changed();
 }
@@ -485,7 +544,7 @@ void MapView::paintEvent(QPaintEvent *e) {
     p.drawImage(rect(), surface, surface.rect());
     hits.clear();
     auto position = [this, base = origin()](Point point) {
-        auto v = project(point, z) - base;
+        auto v = project(displayPoint(point), z) - base;
         double world = 256. * (1 << z);
         v.rx() -= world * std::floor((v.x() - width() / 2.) / world + .5);
         return v;
@@ -556,12 +615,15 @@ void MapView::choose(Point point, bool recenter, double span) {
         invalidate();
         return;
     }
+    // 手机上从手输坐标或地点簿预览时，让选点露出，宽屏仍保留并排的控制台。
+    if (narrow && expanded) showInspector(false);
     center = point;
     double pixels = qMax(1., qMin(double(width()), height() * std::cos(qDegreesToRadians(point.lat))));
     z = qBound(1, int(std::nearbyint(std::log2(360 * pixels / (256 * span)))), 19);
     changed();
 }
 void MapView::clearDraft() {
+    if (!marker) return;
     marker.reset();
     invalidate();
 }
@@ -583,7 +645,7 @@ void MapView::mouseMoveEvent(QMouseEvent *e) {
     auto delta = e->position().toPoint() - *press;
     moved |= delta.manhattanLength() > 4;
     if (moved) {
-        center = unproject(initial + focusPoint() - delta, z);
+        center = worldPoint(unproject(initial + focusPoint() - delta, z));
         changed();
     }
 }
@@ -597,7 +659,7 @@ void MapView::mouseReleaseEvent(QMouseEvent *e) {
             return;
         }
     }
-    emit picked(unproject(origin() + e->position().toPoint(), z), {});
+    emit picked(worldPoint(unproject(origin() + e->position().toPoint(), z)), {});
 }
 void MapView::zoom(int step, std::optional<QPointF> anchor) {
     int next = qBound(1, z + step, 19);
@@ -605,7 +667,7 @@ void MapView::zoom(int step, std::optional<QPointF> anchor) {
         return;
     }
     if (anchor) {
-        center = unproject((origin() + *anchor) * std::exp2(next - z) + focusPoint() - *anchor, next);
+        center = worldPoint(unproject((origin() + *anchor) * std::exp2(next - z) + focusPoint() - *anchor, next));
     }
     z = next;
     changed();

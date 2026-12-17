@@ -174,7 +174,7 @@ private struct MobileView: View {
                 Spacer()
                 Button { pairing = true } label: {
                     if model.transport == .bluetooth && bluetooth.isConnected {
-                        Label(bluetooth.viewingIAP2 ? (bluetooth.report?.authenticated == true ? "iAP2 已连接" : "Mac 会话") : "蓝牙已连接", systemImage: "link.circle.fill").labelStyle(.titleAndIcon)
+                        Label(bluetooth.viewingIAP2 ? (bluetooth.report?.authenticated == true ? "iAP2 已连接" : "主机状态通道") : "蓝牙已连接", systemImage: "link.circle.fill").labelStyle(.titleAndIcon)
                     } else {
                         Label(model.connected ? model.transport.rawValue : "连接设置",
                           systemImage: model.connected ? "link.circle.fill" : "desktopcomputer")
@@ -279,19 +279,19 @@ private struct MobileView: View {
                 guard let point = draft, let target = model.target else { return nil }
                 let name = placeName
                 let transport = model.transport
-                return {
+                return LocationSendRequest(target: "本机 · " + String(target.id.suffix(8)), point: point) {
                     Task {
                         guard model.transport == transport else { return }
                         if await model.submit(point, confirmedTarget: target) { book.record(point, name: name) }
                     }
                 }
             } label: { Label("应用到本机", systemImage: "location.fill") }
-            .buttonStyle(MapActionStyle()).disabled(draft == nil || model.target?.needsClear == true)
+            .buttonStyle(MapActionStyle()).disabled(draft == nil || !model.canApply)
             Button(model.target?.recoveryScope?.button ?? "恢复原始定位") {
                 guard let target = model.target else { return }
                 Task { await model.submit(nil, confirmedTarget: target) }
             }.buttonStyle(MapActionStyle(prominent: false))
-        }.disabled(model.busy || model.target?.available != true)
+        }.disabled(!model.canRestore)
     }
 
     /// 发现、首配和撤销均与用户选中的主机对应；配对码只从 Mac 带外取得。

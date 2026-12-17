@@ -12,7 +12,8 @@ class MapGlass : public QFrame {
   private:
     void wheelEvent(QWheelEvent *event) override { event->accept(); }
     void contextMenuEvent(QContextMenuEvent *event) override { event->accept(); }
-    QImage backdrop;
+    void drawBackground(QPainter &painter, bool dark);
+    QImage backdrop, background;
     QRect sampleRect;
     qint64 key = 0;
 };
@@ -25,8 +26,6 @@ class LocationGuide final : public MapGlass {
     QSize sizeHint() const override;
 
   private:
-    void fitSteps();
-    void resizeEvent(QResizeEvent *) override;
     QList<QLabel *> steps;
     QToolButton *heading;
     bool compact = false;
@@ -49,6 +48,10 @@ class MapView final : public QWidget {
     static QNetworkRequest request(const QUrl &url);
     static QPointF project(Point p, int z);
     static Point unproject(QPointF p, int z);
+    /// 自定义偏移图层在地图边界转换，手输、搜索、收藏、协议仍为 WGS 84 十进制度。
+    void setOffsetLayer(bool enabled);
+    Point displayPoint(Point wgs) const;
+    Point worldPoint(Point displayed) const;
     void layer(const QString &url, const QString &credit);
     void choose(Point p, bool center = true, double span = .05);
     void clearDraft();
@@ -79,6 +82,7 @@ class MapView final : public QWidget {
     QPointF focusPoint() const;
     int z = 11, wheelDelta = 0;
     Point center{31.2304, 121.4737};
+    bool offsetLayer = false;
     std::optional<Point> marker;
     QList<QPair<QRectF, Place>> hits;
     QImage surface;
