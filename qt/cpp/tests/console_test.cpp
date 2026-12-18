@@ -308,21 +308,29 @@ class ConsoleTest final : public QObject {
                 auto number = numbers[i];
                 QTRY_VERIFY(qAbs(number->geometry().center().y() - text->geometry().center().y()) <= 1);
                 QVERIFY(text->geometry().left() > number->geometry().right());
-                QVERIFY(text->height() >= text->heightForWidth(text->width()));
+                QTRY_VERIFY(text->height() >= text->heightForWidth(text->width()));
                 if (text->fontMetrics().horizontalAdvance(text->text()) <= text->width())
                     QVERIFY(text->height() <= captions.front()->height() + 2);
             }
-            QVERIFY(recovery->height() >= recovery->heightForWidth(recovery->width()));
-            QVERIFY(recovery->mapTo(guide, recovery->rect().bottomLeft()).y() < guide->height());
+            QTRY_VERIFY(recovery->height() >= recovery->heightForWidth(recovery->width()));
+            QTRY_VERIFY(recovery->mapTo(guide, recovery->rect().bottomLeft()).y() < guide->height());
         };
         QTRY_VERIFY(guide->isVisible() && captions.last()->width() > 0);
         check();
         const int original = guide->height();
         guide->setStyleSheet("QLabel#guideStep, QLabel#recovery { font-size: 19px; }");
+        auto last = captions.last();
+        QTRY_COMPARE(last->font().pixelSize(), 19);
+        check();
+        capture(map, "guide-large");
+        // Linux 上的替代字体可能让原文仍能放下。按实测字宽构造换行，保留原文和字号。
+        const int width = last->width();
+        const int advance = last->fontMetrics().horizontalAdvance(last->text());
+        last->setFixedWidth(qMin(width, advance / 2));
+        QTRY_VERIFY(last->height() > captions.front()->height());
         QTRY_VERIFY(guide->height() > original);
         check();
-        QVERIFY(captions.last()->height() > captions.front()->height());
-        capture(map, "guide-large");
+        last->setFixedWidth(width);
         guide->configure(true);
         guide->setStyleSheet({});
         QTRY_VERIFY(guide->height() <= original);

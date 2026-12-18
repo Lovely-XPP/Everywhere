@@ -48,7 +48,8 @@ inline Bytes line(QProcess &p, QDeadlineTimer deadline = QDeadlineTimer(12000)) 
     require(data.endsWith('\n'), "辅助程序回执过长");
     return data.trimmed();
 }
-/// JSONL 输入由阻塞读线程转交事件循环。父进程关闭管道后执行清理。
+/// 后台读取每行至多 65536 字节（不含换行）的 JSON 对象，按顺序交给主事件循环。
+/// 管道关闭、读取失败或输入无效时，在已接收的命令之后调用 closed。
 void input(std::function<void(Json)> receive, std::function<void()> closed);
 void publish(const Json &event);
 /// 从系统凭据库获取或撤销遥控凭据。访问失败时抛出错误。

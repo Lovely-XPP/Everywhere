@@ -21,13 +21,17 @@ void input(std::function<void(Json)> receive, std::function<void()> closed) {
     std::signal(SIGPIPE, SIG_IGN);
 #endif
     auto thread = QThread::create([receive, closed] {
-        char data[65538];
-        while (fgets(data, sizeof(data), stdin)) {
-            Bytes raw(data);
-            if (!raw.endsWith('\n')) break;
-            auto request = QJsonDocument::fromJson(raw).object();
-            if (request.isEmpty()) break;
-            QMetaObject::invokeMethod(qApp, [=] { receive(request); }, Qt::QueuedConnection);
+        // 直接读文件描述符。阻塞在 fgets 会持有 stdin 锁，Linux 退出时可能一直等父进程关管道。
+        QFile channel;
+        if (channel.open(0, QIODevice::ReadOnly)) {
+            constexpr int maxPayload = 65536;
+            for (;;) {
+                const auto raw = channel.readLine(maxPayload + 2); // 预留换行和结尾空字符
+                if (!raw.endsWith('\n')) break;
+                auto request = QJsonDocument::fromJson(raw).object();
+                if (request.isEmpty()) break;
+                QMetaObject::invokeMethod(qApp, [=] { receive(request); }, Qt::QueuedConnection);
+            }
         }
         QMetaObject::invokeMethod(qApp, closed, Qt::QueuedConnection);
     });

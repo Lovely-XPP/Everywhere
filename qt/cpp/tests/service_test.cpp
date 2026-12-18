@@ -7,6 +7,31 @@ using namespace Backend;
 class ServiceTest final : public QObject {
     Q_OBJECT
   private slots:
+    // 与实际辅助进程一样保持写端打开。读线程等待下一条命令时，子进程也必须能主动退出。
+    void inputPipe() {
+        QProcess child;
+        child.start(QCoreApplication::applicationFilePath(), {"--input-test"});
+        QVERIFY(child.waitForStarted());
+        child.write("{\"id\":1}\n{\"id\":");
+        QVERIFY(child.waitForReadyRead(3000));
+        QCOMPARE(child.readLine(), "{\"id\":1}\n");
+        const auto limit = Bytes("{\"id\":3}").leftJustified(65536, ' ');
+        child.write("2}\n" + limit + "\n{\"stop\":true}\n");
+        QVERIFY(child.waitForFinished(3000));
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 0);
+        QCOMPARE(child.readAllStandardOutput(), "{\"id\":2}\n{\"id\":3}\n{\"stop\":true}\n");
+    }
+    void inputLimit() {
+        QProcess child;
+        child.start(QCoreApplication::applicationFilePath(), {"--input-test"});
+        QVERIFY(child.waitForStarted());
+        child.write(Bytes("{\"id\":1}").leftJustified(65537, ' ') + "\n{\"stop\":true}\n");
+        QVERIFY(child.waitForFinished(3000));
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 1);
+        QVERIFY(child.readAllStandardOutput().isEmpty());
+    }
     void accessoryReceipt() {
         QTemporaryDir helpers;
         QVERIFY(helpers.isValid());
@@ -124,6 +149,13 @@ class ServiceTest final : public QObject {
 };
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (app.arguments().value(1) == "--input-test") {
+        input([](Json request) {
+            publish(request);
+            if (request["stop"].toBool()) QCoreApplication::quit();
+        }, [] { QCoreApplication::exit(1); });
+        return app.exec();
+    }
     // 测试进程充当配件客户端。先返回旧包的链路回执，再接受当前命令或中途断线。
     if (app.arguments().value(1) == "connect") {
         publish({{"event", "identification_accepted"}});
